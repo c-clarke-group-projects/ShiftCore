@@ -71,5 +71,18 @@ proof of infeasibility. The result preserves that status for callers.
 Set `DATABASE_URL` in the process environment before running Alembic from
 `backend`. Application models must inherit from `app.core.database.Base` and be
 imported by `app.models` so Alembic can discover their tables. The current checkout
-contains the metadata bootstrap. Table definitions and migration revisions remain
-part of the database implementation.
+includes shift-type, coverage, and skill-requirement tables and an initial migration.
+From the `backend` directory, start the API and PostgreSQL, then apply the migration:
+
+```powershell
+docker compose up --build -d
+docker compose exec api alembic upgrade head
+```
+
+Stop the services with `docker compose down`.
+
+The API exposes CRUD routes under `/api/shift-types` and
+`/api/coverage-requirements`. A coverage requirement sets the default headcount for
+one shift type; its skill minima are managed under
+`/api/coverage-requirements/{id}/skills`. Open `/docs` on the API host for the
+interactive endpoint reference.
