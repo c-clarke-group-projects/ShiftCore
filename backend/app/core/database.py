@@ -1,31 +1,23 @@
-"""Shared metadata and environment-based database configuration."""
+"""Database engine, session factory, declarative base, and FastAPI get_db dependency."""
 
 import os
-from functools import lru_cache
-from typing import Generator
+from collections.abc import Generator
 
 from sqlalchemy import create_engine
-from sqlalchemy.orm import DeclarativeBase, Session
+from sqlalchemy.orm import Session, declarative_base, sessionmaker
+
+DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./shiftcore.db")
+
+connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+
+engine = create_engine(DATABASE_URL, connect_args=connect_args)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+Base = declarative_base()
 
 
-class Base(DeclarativeBase):
-    """All application table models inherit from this base."""
-
-
-def get_database_url() -> str:
-    """Read configuration when needed, keeping credentials outside source code."""
-
-    url = os.environ.get("DATABASE_URL", "").strip()
-    if not url:
-        raise ValueError("Set DATABASE_URL before running database migrations")
-    return url
-
-
-@lru_cache(maxsize=1)
-def get_engine():
-    return create_engine(get_database_url(), pool_pre_ping=True)
-
-
-def get_db_session() -> Generator[Session, None, None]:
-    with Session(get_engine()) as session:
-        yield session
+def get_db() -> Generator[Session, None, None]:
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
