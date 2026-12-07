@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from app.api.shift_types import router as shift_types_router
 from app.api.staff import router as staff_router
 
 app = FastAPI(
@@ -17,8 +18,9 @@ app.add_middleware(
 )
 
 app.include_router(staff_router)
+app.include_router(shift_types_router)
 
 
 @app.get("/health")
-def health_check():
+def health_check() -> dict[str, str]:
     return {"status": "ok", "service": "ShiftCore API"}
