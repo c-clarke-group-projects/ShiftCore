@@ -36,8 +36,8 @@ jobs:
       - name: Run PyTest suite
         env:
           DATABASE_URL: sqlite:///./test_ci.db
-        run: |
-          pytest -v || [ $? -eq 5 ]
+          PYTHONPATH: .
+        run: pytest -v
 
   frontend-ci:
     name: Frontend TypeCheck & Build
