@@ -86,3 +86,30 @@ The API exposes CRUD routes under `/api/shift-types` and
 one shift type; its skill minima are managed under
 `/api/coverage-requirements/{id}/skills`. Open `/docs` on the API host for the
 interactive endpoint reference.
+
+# ShiftCore — Constraint-Based Shift Scheduling & Roster Repair System
+
+ShiftCore is a full-stack workforce scheduling and roster optimization platform powered by **FastAPI**, **PostgreSQL**, **Google OR-Tools CP-SAT**, and **React + TypeScript**. It automates shift generation under strict Sri Lankan labour-law compliance rules, staff contracts, skill certifications, and leave constraints while providing explainable roster repair.
+
+## Architecture Overview
+- **Backend (`backend/`)**: FastAPI, SQLAlchemy 2.0 ORM, Alembic migrations, PostgreSQL 16, Google OR-Tools CP-SAT solver, JWT RBAC.
+- **Frontend (`frontend/`)**: React 18, TypeScript, Vite, Tailwind CSS, React Router, Axios.
+- **Documentation (`docs/`)**: ER specifications, CP-SAT hard-constraint formulations, UI design system, Sri Lankan labour-law rule packs, QA test plans, and sprint logs.
+
+## Quick Start (Local Development)
+
+### Backend Setup
+1. `cd backend`
+2. `python -m venv .venv` and `.\.venv\Scripts\Activate.ps1`
+3. `pip install -r requirements.txt`
+4. `uvicorn app.main:app --reload --port 8000`
+5. Interactive API docs: `http://localhost:8000/docs`
+
+### Frontend Setup
+1. `cd frontend`
+2. `npm install`
+3. `npm run dev`
+4. Web app runs at `http://localhost:5173`
+
+## Governance & Workflow
+See [CONTRIBUTING.md](CONTRIBUTING.md) for branching rules, conventional commit guidelines, and pull request requirements.
