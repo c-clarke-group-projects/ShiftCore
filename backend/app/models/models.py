@@ -2,11 +2,19 @@
 
 import enum
 
-from sqlalchemy import Boolean, Column, ForeignKey, Integer, String, Time, UniqueConstraint
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Column,
+    ForeignKey,
+    Integer,
+    String,
+    Time,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import relationship
 
 from app.core.database import Base
-
 
 
 class UserRole(str, enum.Enum):
@@ -82,36 +90,64 @@ class Contract(Base):
 
 class ShiftType(Base):
     __tablename__ = "shift_types"
+    __table_args__ = (
+        CheckConstraint("start_time <> end_time", name="ck_shift_types_distinct_times"),
+        CheckConstraint("break_minutes >= 0", name="ck_shift_types_nonnegative_break"),
+    )
 
-    id = Column(Integer, primary_key=True, index=True)
-    name = Column(String(100), unique=True, nullable=False)
+    id = Column(Integer, primary_key=True)
+    name = Column(String(80), unique=True, nullable=False)
     start_time = Column(Time, nullable=False)
     end_time = Column(Time, nullable=False)
     break_minutes = Column(Integer, default=60, nullable=False)
     is_night = Column(Boolean, default=False, nullable=False)
 
-    coverage = relationship("CoverageRequirement", back_populates="shift_type", uselist=False, cascade="all, delete-orphan")
-    skill_requirements = relationship("SkillRequirement", back_populates="shift_type", cascade="all, delete-orphan")
+    coverage_requirement = relationship(
+        "CoverageRequirement",
+        back_populates="shift_type",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
 
 
 class CoverageRequirement(Base):
     __tablename__ = "coverage_requirements"
+    __table_args__ = (
+        CheckConstraint("required_staff >= 0", name="ck_coverage_nonnegative_staff"),
+    )
 
-    id = Column(Integer, primary_key=True, index=True)
-    shift_type_id = Column(Integer, ForeignKey("shift_types.id"), unique=True, nullable=False)
+    id = Column(Integer, primary_key=True)
+    shift_type_id = Column(
+        Integer,
+        ForeignKey("shift_types.id", ondelete="CASCADE"),
+        unique=True,
+        nullable=False,
+    )
     required_staff = Column(Integer, default=1, nullable=False)
 
-    shift_type = relationship("ShiftType", back_populates="coverage")
+    shift_type = relationship("ShiftType", back_populates="coverage_requirement")
+    skill_requirements = relationship(
+        "SkillRequirement",
+        back_populates="coverage_requirement",
+        cascade="all, delete-orphan",
+    )
 
 
 class SkillRequirement(Base):
     __tablename__ = "skill_requirements"
-    __table_args__ = (UniqueConstraint("shift_type_id", "skill_id", name="uq_shift_skill_req"),)
+    __table_args__ = (
+        CheckConstraint("required_count > 0", name="ck_skill_requirements_positive_count"),
+        UniqueConstraint("coverage_requirement_id", "skill_name", name="uq_coverage_skill_name"),
+    )
 
-    id = Column(Integer, primary_key=True, index=True)
-    shift_type_id = Column(Integer, ForeignKey("shift_types.id"), nullable=False)
-    skill_id = Column(Integer, ForeignKey("skills.id"), nullable=False)
+    id = Column(Integer, primary_key=True)
+    coverage_requirement_id = Column(
+        Integer,
+        ForeignKey("coverage_requirements.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    skill_name = Column(String(80), nullable=False)
     required_count = Column(Integer, default=1, nullable=False)
 
-    shift_type = relationship("ShiftType", back_populates="skill_requirements")
-    skill = relationship("Skill")
+    coverage_requirement = relationship("CoverageRequirement", back_populates="skill_requirements")
