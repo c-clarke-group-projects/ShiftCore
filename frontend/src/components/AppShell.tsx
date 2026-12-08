@@ -7,6 +7,7 @@ const NAV_ITEMS = [
   { to: "/workplace", label: "Workplace Setup" },
   { to: "/staff", label: "Staff Management" },
   { to: "/shifts", label: "Shifts & Coverage" },
+  { to: "/roster", label: "Roster Planner" },
 ];
 
 export default function AppShell({ children }: { children: ReactNode }) {
@@ -72,8 +73,8 @@ export default function AppShell({ children }: { children: ReactNode }) {
             color: "#94a3b8",
           }}
         >
-          <div>Rule Pack: Shop &amp; Office Act</div>
-          <div style={{ marginTop: "0.25rem" }}>Sprint 1 Workspace</div>
+          <div>Rule Pack: SL-2026-v1</div>
+          <div style={{ marginTop: "0.25rem" }}>Shop &amp; Office / Factories</div>
         </div>
       </aside>
 
