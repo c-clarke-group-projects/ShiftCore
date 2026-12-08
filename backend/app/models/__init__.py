@@ -1,3 +1,21 @@
-from app.models.shift_type import CoverageRequirement, ShiftType, SkillRequirement
+from app.models.models import (
+    Contract,
+    CoverageRequirement,
+    ShiftType,
+    Site,
+    Skill,
+    Staff,
+    StaffSkill,
+    User,
+)
 
-__all__ = ["CoverageRequirement", "ShiftType", "SkillRequirement"]
+__all__ = [
+    "Contract",
+    "CoverageRequirement",
+    "ShiftType",
+    "Site",
+    "Skill",
+    "Staff",
+    "StaffSkill",
+    "User",
+]
