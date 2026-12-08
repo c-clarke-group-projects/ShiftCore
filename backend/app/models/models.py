@@ -2,10 +2,11 @@
 
 import enum
 
-from sqlalchemy import Boolean, Column, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import Boolean, Column, ForeignKey, Integer, String, Time, UniqueConstraint
 from sqlalchemy.orm import relationship
 
 from app.core.database import Base
+
 
 
 class UserRole(str, enum.Enum):
@@ -84,8 +85,8 @@ class ShiftType(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(100), unique=True, nullable=False)
-    start_time = Column(String(10), nullable=False)
-    end_time = Column(String(10), nullable=False)
+    start_time = Column(Time, nullable=False)
+    end_time = Column(Time, nullable=False)
     break_minutes = Column(Integer, default=60, nullable=False)
     is_night = Column(Boolean, default=False, nullable=False)
 
