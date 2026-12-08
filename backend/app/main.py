@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.compliance import router as compliance_router
+from app.api.roster import router as roster_router
 from app.api.shift_types import router as shift_types_router
 from app.api.staff import router as staff_router
 
@@ -22,6 +23,7 @@ app.add_middleware(
 app.include_router(staff_router)
 app.include_router(shift_types_router)
 app.include_router(compliance_router)
+app.include_router(roster_router)
 
 
 @app.get("/health")
