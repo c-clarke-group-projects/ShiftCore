@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from datetime import time
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from fastapi.encoders import jsonable_encoder
@@ -9,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db_session
 from app.models import CoverageRequirement, ShiftType, SkillRequirement
+from app.rules.loader import validate_shift_against_regime
 from app.schemas.shift_types import (
     CoverageRequirementCreate,
     CoverageRequirementRead,
@@ -22,6 +24,34 @@ from app.schemas.shift_types import (
 )
 
 router = APIRouter(prefix="/api", tags=["shift types and coverage"])
+
+
+def _gross_shift_minutes(start_time: time, end_time: time) -> int:
+    start_mins = start_time.hour * 60 + start_time.minute
+    end_mins = end_time.hour * 60 + end_time.minute
+    if end_mins <= start_mins:
+        end_mins += 24 * 60
+    return end_mins - start_mins
+
+
+def _enforce_sl_shift_compliance(
+    start_time: time,
+    end_time: time,
+    break_minutes: int,
+    is_night: bool,
+) -> None:
+    gross_minutes = _gross_shift_minutes(start_time, end_time)
+    violations = validate_shift_against_regime(
+        gross_shift_minutes=gross_minutes,
+        break_minutes=break_minutes,
+        is_night=is_night,
+        night_work_consent=True,
+    )
+    if violations:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="; ".join(violations),
+        )
 
 
 def _commit(session: Session) -> None:
@@ -55,6 +85,12 @@ def list_shift_types(session: Session = Depends(get_db_session)) -> Sequence[Shi
 def create_shift_type(
     payload: ShiftTypeCreate, session: Session = Depends(get_db_session)
 ) -> ShiftType:
+    _enforce_sl_shift_compliance(
+        start_time=payload.start_time,
+        end_time=payload.end_time,
+        break_minutes=payload.break_minutes,
+        is_night=payload.is_night,
+    )
     shift_type = ShiftType(**payload.model_dump())
     session.add(shift_type)
     _commit(session)
@@ -91,6 +127,12 @@ def update_shift_type(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=jsonable_encoder(exc.errors(include_context=False)),
         ) from exc
+    _enforce_sl_shift_compliance(
+        start_time=validated.start_time,
+        end_time=validated.end_time,
+        break_minutes=validated.break_minutes,
+        is_night=validated.is_night,
+    )
     for field, value in validated.model_dump().items():
         setattr(shift_type, field, value)
     _commit(session)
