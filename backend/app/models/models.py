@@ -1,9 +1,17 @@
-"""SQLAlchemy ORM models for ShiftCore."""
+"""SQLAlchemy ORM models and enums for ShiftCore."""
+
+import enum
 
 from sqlalchemy import Boolean, Column, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import relationship
 
 from app.core.database import Base
+
+
+class UserRole(str, enum.Enum):
+    admin = "admin"
+    supervisor = "supervisor"
+    staff = "staff"
 
 
 class Site(Base):
@@ -20,7 +28,7 @@ class User(Base):
     id = Column(Integer, primary_key=True, index=True)
     email = Column(String(255), unique=True, index=True, nullable=False)
     hashed_password = Column(String(255), nullable=False)
-    role = Column(String(32), default="staff", nullable=False)
+    role = Column(String(32), default=UserRole.staff.value, nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
 
 

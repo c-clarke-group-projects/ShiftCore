@@ -8,6 +8,7 @@ from app.models.models import (
     Staff,
     StaffSkill,
     User,
+    UserRole,
 )
 
 __all__ = [
@@ -20,4 +21,5 @@ __all__ = [
     "Staff",
     "StaffSkill",
     "User",
+    "UserRole",
 ]
