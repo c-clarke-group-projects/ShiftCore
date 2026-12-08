@@ -1,0 +1,45 @@
+{
+  "rule_pack_version": "SL-2026-v1",
+  "jurisdiction": "LK",
+  "effective_date": "2026-01-01",
+  "regimes": {
+    "shop_and_office": {
+      "statute": "Shop and Office Employees (Regulation of Employment and Remuneration) Act, No. 19 of 1954",
+      "max_daily_regular_minutes": 480,
+      "max_daily_spread_over_minutes": 720,
+      "max_weekly_regular_minutes": 2700,
+      "max_weekly_overtime_minutes": 720,
+      "max_monthly_overtime_minutes": 2880,
+      "min_rest_between_shifts_minutes": 660,
+      "min_full_rest_days_per_week": 1,
+      "min_break_minutes_over_4h": 30,
+      "min_break_minutes_8h_shift": 60,
+      "night_window_start": "22:00",
+      "night_window_end": "05:00",
+      "requires_night_consent": true,
+      "max_monthly_night_shifts_default": 10,
+      "overtime_multiplier": 1.5,
+      "weekly_holiday_multiplier": 2.0,
+      "poya_holiday_multiplier": 2.0
+    },
+    "factories_ordinance": {
+      "statute": "Factories Ordinance, No. 45 of 1942",
+      "max_daily_regular_minutes": 480,
+      "max_daily_spread_over_minutes": 720,
+      "max_weekly_regular_minutes": 2880,
+      "max_weekly_overtime_minutes": 720,
+      "max_monthly_overtime_minutes": 2880,
+      "min_rest_between_shifts_minutes": 660,
+      "min_full_rest_days_per_week": 1,
+      "min_break_minutes_over_4h": 30,
+      "min_break_minutes_8h_shift": 45,
+      "night_window_start": "22:00",
+      "night_window_end": "05:00",
+      "requires_night_consent": true,
+      "max_monthly_night_shifts_default": 10,
+      "overtime_multiplier": 1.5,
+      "weekly_holiday_multiplier": 2.0,
+      "poya_holiday_multiplier": 2.0
+    }
+  }
+}
