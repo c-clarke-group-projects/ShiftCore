@@ -82,6 +82,7 @@ class ShiftType(Base):
     is_night = Column(Boolean, default=False, nullable=False)
 
     coverage = relationship("CoverageRequirement", back_populates="shift_type", uselist=False, cascade="all, delete-orphan")
+    skill_requirements = relationship("SkillRequirement", back_populates="shift_type", cascade="all, delete-orphan")
 
 
 class CoverageRequirement(Base):
@@ -92,3 +93,16 @@ class CoverageRequirement(Base):
     required_staff = Column(Integer, default=1, nullable=False)
 
     shift_type = relationship("ShiftType", back_populates="coverage")
+
+
+class SkillRequirement(Base):
+    __tablename__ = "skill_requirements"
+    __table_args__ = (UniqueConstraint("shift_type_id", "skill_id", name="uq_shift_skill_req"),)
+
+    id = Column(Integer, primary_key=True, index=True)
+    shift_type_id = Column(Integer, ForeignKey("shift_types.id"), nullable=False)
+    skill_id = Column(Integer, ForeignKey("skills.id"), nullable=False)
+    required_count = Column(Integer, default=1, nullable=False)
+
+    shift_type = relationship("ShiftType", back_populates="skill_requirements")
+    skill = relationship("Skill")
