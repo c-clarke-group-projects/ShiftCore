@@ -1,4 +1,4 @@
-"""FastAPI roster generation, assignment locking, manual override, and minimal-disruption repair endpoints."""
+"""FastAPI roster generation, fairness optimization, locking, override, and minimal-disruption repair endpoints."""
 
 from datetime import date as DateType, timedelta
 from typing import Literal
@@ -22,12 +22,38 @@ class LockedAssignmentInput(BaseModel):
     staff_id: int
 
 
+class StaffPreferenceInput(BaseModel):
+    staff_id: int
+    preferred_shift_type_ids: list[int] = Field(default_factory=list)
+    avoid_dates: list[DateType] = Field(default_factory=list)
+
+
+class FairnessWeights(BaseModel):
+    night_balance_weight: int = Field(default=30, ge=0, le=200)
+    weekend_balance_weight: int = Field(default=25, ge=0, le=200)
+    overtime_balance_weight: int = Field(default=20, ge=0, le=200)
+    preference_weight: int = Field(default=15, ge=0, le=200)
+
+
+class FairnessMetrics(BaseModel):
+    overall_score: float
+    night_min: int
+    night_max: int
+    weekend_min: int
+    weekend_max: int
+    overtime_min_minutes: int
+    overtime_max_minutes: int
+    preference_match_rate: float
+
+
 class RosterGenerateRequest(BaseModel):
     start_date: DateType
     num_days: int = Field(default=7, ge=1, le=31)
     regime: Literal["shop_and_office", "factories_ordinance"] = "shop_and_office"
     time_limit_seconds: float = Field(default=5.0, gt=0.1, le=30.0)
     locked_assignments: list[LockedAssignmentInput] = Field(default_factory=list)
+    preferences: list[StaffPreferenceInput] = Field(default_factory=list)
+    fairness_weights: FairnessWeights = Field(default_factory=FairnessWeights)
 
 
 class AssignmentItem(BaseModel):
@@ -49,6 +75,7 @@ class RosterGenerateResponse(BaseModel):
     regime: str
     total_assignments: int
     assignments: list[AssignmentItem]
+    fairness: FairnessMetrics | None = None
     diagnostics: list[str]
 
 
@@ -124,6 +151,101 @@ def _shifts_violate_rest(prev_shift: ShiftType, next_shift: ShiftType, min_rest_
         prev_end += 24 * 60
     next_start = 24 * 60 + (next_shift.start_time.hour * 60 + next_shift.start_time.minute)
     return (next_start - prev_end) < min_rest_minutes
+
+
+def _compute_fairness_metrics(
+    assignments: list[AssignmentItem],
+    staff_list: list[Staff],
+    days: list[DateType],
+    rules: dict,
+    pref_map: dict[int, StaffPreferenceInput],
+) -> FairnessMetrics:
+    """Compute human-readable fairness breakdown and normalized 0-100 score."""
+    if not staff_list:
+        return FairnessMetrics(
+            overall_score=100.0,
+            night_min=0,
+            night_max=0,
+            weekend_min=0,
+            weekend_max=0,
+            overtime_min_minutes=0,
+            overtime_max_minutes=0,
+            preference_match_rate=100.0,
+        )
+
+    day_obj_map = {d.isoformat(): d for d in days}
+    night_counts = {emp.id: 0 for emp in staff_list}
+    weekend_counts = {emp.id: 0 for emp in staff_list}
+    ot_minutes = {emp.id: 0 for emp in staff_list}
+
+    # Weekly regular cap per employee
+    reg_cap_map = {
+        emp.id: (
+            min(rules["max_weekly_regular_minutes"], emp.contract.max_weekly_hours * 60)
+            if emp.contract
+            else rules["max_weekly_regular_minutes"]
+        )
+        for emp in staff_list
+    }
+
+    for item in assignments:
+        if item.staff_id not in night_counts:
+            continue
+        if item.is_night:
+            night_counts[item.staff_id] += 1
+        d_obj = day_obj_map.get(item.date)
+        if d_obj is not None and d_obj.weekday() in (5, 6):
+            weekend_counts[item.staff_id] += 1
+
+    for week_start in range(0, len(days), 7):
+        week_dates = {d.isoformat() for d in days[week_start : week_start + 7]}
+        for emp in staff_list:
+            wk_mins = sum(
+                item.net_minutes
+                for item in assignments
+                if item.staff_id == emp.id and item.date in week_dates
+            )
+            ot_minutes[emp.id] += max(0, wk_mins - reg_cap_map[emp.id])
+
+    night_min, night_max = min(night_counts.values()), max(night_counts.values())
+    wknd_min, wknd_max = min(weekend_counts.values()), max(weekend_counts.values())
+    ot_min, ot_max = min(ot_minutes.values()), max(ot_minutes.values())
+
+    # Preference satisfaction rate across assignments belonging to staff with stated preferences
+    pref_checked = 0
+    pref_matched = 0
+    for item in assignments:
+        pref = pref_map.get(item.staff_id)
+        if pref is None:
+            continue
+        if pref.preferred_shift_type_ids:
+            pref_checked += 1
+            if item.shift_type_id in pref.preferred_shift_type_ids:
+                pref_matched += 1
+        if pref.avoid_dates:
+            pref_checked += 1
+            if item.date not in {d.isoformat() for d in pref.avoid_dates}:
+                pref_matched += 1
+
+    pref_rate = round((pref_matched / pref_checked) * 100.0, 1) if pref_checked > 0 else 100.0
+
+    # Combine spread penalties into a bounded 0-100 score
+    night_spread_pen = (night_max - night_min) * 8.0
+    wknd_spread_pen = (wknd_max - wknd_min) * 8.0
+    ot_spread_pen = ((ot_max - ot_min) / 60.0) * 3.0
+    pref_pen = (100.0 - pref_rate) * 0.25
+    overall = round(max(0.0, min(100.0, 100.0 - night_spread_pen - wknd_spread_pen - ot_spread_pen - pref_pen)), 1)
+
+    return FairnessMetrics(
+        overall_score=overall,
+        night_min=night_min,
+        night_max=night_max,
+        weekend_min=wknd_min,
+        weekend_max=wknd_max,
+        overtime_min_minutes=ot_min,
+        overtime_max_minutes=ot_max,
+        preference_match_rate=pref_rate,
+    )
 
 
 def _add_statutory_constraints(
@@ -263,13 +385,112 @@ def generate_roster(
     shift_net_map = {st.id: _net_shift_minutes(st) for st in shift_types}
     _add_statutory_constraints(model, x, staff_list, shift_types, days, rules, shift_net_map)
 
-    night_penalty = sum(
-        x[(emp.id, d_idx, st.id)] * (10 if st.is_night else 1)
-        for emp in staff_list
-        for d_idx in range(len(days))
-        for st in shift_types
-    )
-    model.Minimize(night_penalty)
+    # Multi-objective fairness terms ([SC-212]):
+    # 1. Night shift spread (max_nights - min_nights)
+    # 2. Weekend shift spread (max_weekends - min_weekends)
+    # 3. Weekly overtime spread (max_overtime_mins - min_overtime_mins)
+    # 4. Staff shift & date preferences
+    weights = payload.fairness_weights
+    num_days = len(days)
+    night_shift_ids = [st.id for st in shift_types if st.is_night]
+    weekend_day_indices = [d_idx for d_idx, d_obj in enumerate(days) if d_obj.weekday() in (5, 6)]
+
+    objective_terms: list[cp_model.LinearExpr] = []
+
+    # Base slight preference for daytime over unnecessary night assignments
+    for emp in staff_list:
+        for d_idx in range(num_days):
+            for st in shift_types:
+                objective_terms.append(x[(emp.id, d_idx, st.id)] * (65 if st.is_night else 60))
+
+    # 1. Night balance
+    if night_shift_ids and weights.night_balance_weight > 0:
+        night_vars = []
+        for emp in staff_list:
+            n_var = model.NewIntVar(0, num_days, f"night_cnt_{emp.id}")
+            model.Add(
+                n_var
+                == sum(x[(emp.id, d_idx, st_id)] for d_idx in range(num_days) for st_id in night_shift_ids)
+            )
+            night_vars.append(n_var)
+        max_nights = model.NewIntVar(0, num_days, "max_nights")
+        min_nights = model.NewIntVar(0, num_days, "min_nights")
+        model.AddMaxEquality(max_nights, night_vars)
+        model.AddMinEquality(min_nights, night_vars)
+        objective_terms.append((max_nights - min_nights) * weights.night_balance_weight)
+
+    # 2. Weekend balance
+    if weekend_day_indices and weights.weekend_balance_weight > 0:
+        wknd_vars = []
+        for emp in staff_list:
+            w_var = model.NewIntVar(0, len(weekend_day_indices), f"wknd_cnt_{emp.id}")
+            model.Add(
+                w_var
+                == sum(x[(emp.id, d_idx, st.id)] for d_idx in weekend_day_indices for st in shift_types)
+            )
+            wknd_vars.append(w_var)
+        max_wknds = model.NewIntVar(0, len(weekend_day_indices), "max_wknds")
+        min_wknds = model.NewIntVar(0, len(weekend_day_indices), "min_wknds")
+        model.AddMaxEquality(max_wknds, wknd_vars)
+        model.AddMinEquality(min_wknds, wknd_vars)
+        objective_terms.append((max_wknds - min_wknds) * weights.weekend_balance_weight)
+
+    # 3. Overtime balance (in 30-min units for crisp CP-SAT scaling)
+    if weights.overtime_balance_weight > 0:
+        max_possible_ot = num_days * 24 * 60
+        ot_vars = []
+        for emp in staff_list:
+            reg_cap = (
+                min(rules["max_weekly_regular_minutes"], emp.contract.max_weekly_hours * 60)
+                if emp.contract
+                else rules["max_weekly_regular_minutes"]
+            )
+            weekly_ot_terms = []
+            for w_idx, week_start in enumerate(range(0, num_days, 7)):
+                week_indices = list(range(week_start, min(week_start + 7, num_days)))
+                wk_mins = model.NewIntVar(0, 7 * 24 * 60, f"wk_mins_{emp.id}_{w_idx}")
+                model.Add(
+                    wk_mins
+                    == sum(
+                        x[(emp.id, d_idx, st.id)] * shift_net_map[st.id]
+                        for d_idx in week_indices
+                        for st in shift_types
+                    )
+                )
+                wk_ot = model.NewIntVar(0, 7 * 24 * 60, f"wk_ot_{emp.id}_{w_idx}")
+                model.Add(wk_ot >= wk_mins - reg_cap)
+                weekly_ot_terms.append(wk_ot)
+
+            total_ot = model.NewIntVar(0, max_possible_ot, f"tot_ot_{emp.id}")
+            model.Add(total_ot == sum(weekly_ot_terms))
+            ot_vars.append(total_ot)
+
+        max_ot = model.NewIntVar(0, max_possible_ot, "max_ot")
+        min_ot = model.NewIntVar(0, max_possible_ot, "min_ot")
+        model.AddMaxEquality(max_ot, ot_vars)
+        model.AddMinEquality(min_ot, ot_vars)
+        # Scale minutes by // 30 so 1 hour of overtime spread carries weight ~ 2 * overtime_balance_weight
+        ot_spread_units = model.NewIntVar(0, max_possible_ot // 30 + 1, "ot_spread_units")
+        model.AddDivisionEquality(ot_spread_units, max_ot - min_ot, 30)
+        objective_terms.append(ot_spread_units * weights.overtime_balance_weight)
+
+    # 4. Staff shift & date preferences
+    pref_map = {p.staff_id: p for p in payload.preferences}
+    if pref_map and weights.preference_weight > 0:
+        for emp in staff_list:
+            pref = pref_map.get(emp.id)
+            if pref is None:
+                continue
+            avoid_indices = {day_index_map[d] for d in pref.avoid_dates if d in day_index_map}
+            preferred_shifts = set(pref.preferred_shift_type_ids)
+            for d_idx in range(num_days):
+                for st in shift_types:
+                    if d_idx in avoid_indices:
+                        objective_terms.append(x[(emp.id, d_idx, st.id)] * weights.preference_weight)
+                    if preferred_shifts and st.id not in preferred_shifts:
+                        objective_terms.append(x[(emp.id, d_idx, st.id)] * weights.preference_weight)
+
+    model.Minimize(sum(objective_terms))
 
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = payload.time_limit_seconds
@@ -282,6 +503,7 @@ def generate_roster(
             regime=payload.regime,
             total_assignments=0,
             assignments=[],
+            fairness=None,
             diagnostics=[
                 f"No feasible roster found under {rules['rule_pack_version']} ({payload.regime}).",
                 "Check that active staff count, locked assignments, and skill quotas satisfy daily shift coverage alongside 11h rest and 1 weekly rest day.",
@@ -308,12 +530,15 @@ def generate_roster(
                         )
                     )
 
+    fairness_metrics = _compute_fairness_metrics(assignments, staff_list, days, rules, pref_map)
+
     return RosterGenerateResponse(
         status="OPTIMAL" if solve_status == cp_model.OPTIMAL else "FEASIBLE",
         rule_pack_version=rules["rule_pack_version"],
         regime=payload.regime,
         total_assignments=len(assignments),
         assignments=assignments,
+        fairness=fairness_metrics,
         diagnostics=[],
     )
 
