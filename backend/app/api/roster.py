@@ -401,7 +401,7 @@ def generate_roster(
     for emp in staff_list:
         for d_idx in range(num_days):
             for st in shift_types:
-                objective_terms.append(x[(emp.id, d_idx, st.id)] * (4 if st.is_night else 1))
+                objective_terms.append(x[(emp.id, d_idx, st.id)] * (65 if st.is_night else 60))
 
     # 1. Night balance
     if night_shift_ids and weights.night_balance_weight > 0:
