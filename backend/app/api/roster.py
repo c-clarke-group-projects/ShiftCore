@@ -1,6 +1,6 @@
 """FastAPI roster generation, assignment locking, manual override, and minimal-disruption repair endpoints."""
 
-from datetime import date, timedelta
+from datetime import date as DateType, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -17,13 +17,13 @@ router = APIRouter(prefix="/api/rosters", tags=["roster solver"])
 
 
 class LockedAssignmentInput(BaseModel):
-    date: date
+    date: DateType
     shift_type_id: int
     staff_id: int
 
 
 class RosterGenerateRequest(BaseModel):
-    start_date: date
+    start_date: DateType
     num_days: int = Field(default=7, ge=1, le=31)
     regime: Literal["shop_and_office", "factories_ordinance"] = "shop_and_office"
     time_limit_seconds: float = Field(default=5.0, gt=0.1, le=30.0)
@@ -53,11 +53,11 @@ class RosterGenerateResponse(BaseModel):
 
 
 class ManualOverrideRequest(BaseModel):
-    start_date: date
+    start_date: DateType
     num_days: int = Field(default=7, ge=1, le=31)
     regime: Literal["shop_and_office", "factories_ordinance"] = "shop_and_office"
     assignments: list[AssignmentItem]
-    target_date: date
+    target_date: DateType
     target_staff_id: int
     new_shift_type_id: int | None = Field(
         default=None,
@@ -81,14 +81,14 @@ class ManualOverrideResponse(BaseModel):
 
 class AbsenceEntry(BaseModel):
     staff_id: int
-    date: date | None = Field(
+    date: DateType | None = Field(
         default=None,
         description="Specific absent date; if omitted, staff member is unavailable for the full roster window.",
     )
 
 
 class RosterRepairRequest(BaseModel):
-    start_date: date
+    start_date: DateType
     num_days: int = Field(default=7, ge=1, le=31)
     regime: Literal["shop_and_office", "factories_ordinance"] = "shop_and_office"
     time_limit_seconds: float = Field(default=5.0, gt=0.1, le=30.0)
@@ -131,17 +131,15 @@ def _add_statutory_constraints(
     x: dict[tuple[int, int, int], cp_model.IntVar],
     staff_list: list[Staff],
     shift_types: list[ShiftType],
-    days: list[date],
+    days: list[DateType],
     rules: dict,
     shift_net_map: dict[int, int],
 ) -> None:
     """Attach HC-1, HC-2, HC-3, SL-HC-02/03, SL-HC-04, and SL-HC-06 hard constraints to the CP-SAT model."""
-    # HC-1: At most 1 shift per employee per calendar day
     for emp in staff_list:
         for d_idx in range(len(days)):
             model.Add(sum(x[(emp.id, d_idx, st.id)] for st in shift_types) <= 1)
 
-    # HC-2 & HC-3: Minimum headcount and skill-specific coverage per shift per day
     for d_idx in range(len(days)):
         for st in shift_types:
             cov = st.coverage_requirement
@@ -160,7 +158,6 @@ def _add_statutory_constraints(
                     sum(x[(emp.id, d_idx, st.id)] for emp in qualified_staff) >= req_skill.required_count
                 )
 
-    # SL-HC-06: Minimum inter-shift rest (660 minutes = 11 hours default)
     min_rest = rules["min_rest_between_shifts_minutes"]
     for emp in staff_list:
         for d_idx in range(len(days) - 1):
@@ -169,7 +166,6 @@ def _add_statutory_constraints(
                     if _shifts_violate_rest(prev_st, next_st, min_rest):
                         model.Add(x[(emp.id, d_idx, prev_st.id)] + x[(emp.id, d_idx + 1, next_st.id)] <= 1)
 
-    # SL-HC-02 + SL-HC-03 + SL-HC-04: Weekly regular + overtime cap & 1 full rest day per 7-day block
     max_week_total = rules["max_weekly_regular_minutes"] + rules["max_weekly_overtime_minutes"]
     for emp in staff_list:
         contract_cap = (
@@ -521,7 +517,6 @@ def repair_roster_minimal_disruption(
     day_index_map = {d: idx for idx, d in enumerate(days)}
     day_str_index_map = {d.isoformat(): idx for idx, d in enumerate(days)}
 
-    # Build blocked (staff_id, day_idx) pairs from absences
     blocked_staff_days: set[tuple[int, int]] = set()
     for absence in payload.absences:
         if absence.date is None:
@@ -530,7 +525,6 @@ def repair_roster_minimal_disruption(
         elif absence.date in day_index_map:
             blocked_staff_days.add((absence.staff_id, day_index_map[absence.date]))
 
-    # Collect existing assignments & locked keys (from both existing_assignments.is_locked and locked_assignments)
     prev_keys: set[tuple[int, int, int]] = set()
     prev_slot_to_staff: dict[tuple[str, int], set[int]] = {}
     locked_keys: set[tuple[int, int, int]] = set()
@@ -548,7 +542,6 @@ def repair_roster_minimal_disruption(
         if lock.date in day_index_map:
             locked_keys.add((lock.staff_id, day_index_map[lock.date], lock.shift_type_id))
 
-    # Detect impossible lock + absence conflict immediately
     for staff_id, d_idx, _ in locked_keys:
         if (staff_id, d_idx) in blocked_staff_days:
             return RosterRepairResponse(
@@ -575,22 +568,17 @@ def repair_roster_minimal_disruption(
                 var = model.NewBoolVar(f"x_{emp.id}_{d_idx}_{st.id}")
                 x[key] = var
 
-                # Block absent staff on unavailable dates
                 if (emp.id, d_idx) in blocked_staff_days:
                     model.Add(var == 0)
-                # Pin locked assignments
                 elif key in locked_keys:
                     model.Add(var == 1)
 
-                # Warm-start hint from previous roster when not blocked
                 if (emp.id, d_idx) not in blocked_staff_days:
                     model.AddHint(var, 1 if key in prev_keys else 0)
 
     shift_net_map = {st.id: _net_shift_minutes(st) for st in shift_types}
     _add_statutory_constraints(model, x, staff_list, shift_types, days, rules, shift_net_map)
 
-    # Objective: Strongly penalize any deviation from existing_assignments (Hamming distance),
-    # with a small secondary tie-breaker for night-shift minimization.
     perturbation_terms: list[cp_model.LinearExpr] = []
     for emp in staff_list:
         for d_idx in range(len(days)):
@@ -599,10 +587,8 @@ def repair_roster_minimal_disruption(
                 var = x[key]
                 night_tiebreak = 5 if st.is_night else 1
                 if key in prev_keys:
-                    # Reward keeping existing assignment (penalize 1 - var by 100)
                     perturbation_terms.append((1 - var) * 100 + var * night_tiebreak)
                 else:
-                    # Penalize newly added assignment by 100
                     perturbation_terms.append(var * (100 + night_tiebreak))
 
     model.Minimize(sum(perturbation_terms))
