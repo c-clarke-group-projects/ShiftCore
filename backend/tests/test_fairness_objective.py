@@ -12,10 +12,10 @@ from app.models import CoverageRequirement, ShiftType, Staff
 client = TestClient(app)
 
 
-def _seed_fairness_scenario() -> tuple[list[int], int, int]:
-    """Seed 2 active staff plus a Day shift and a Night shift requiring 1 staff each."""
+def test_fairness_objective_balances_nights_and_honors_preferences() -> None:
     Base.metadata.create_all(bind=engine)
     suffix = uuid4().hex[:6]
+
     with SessionLocal() as session:
         s1 = Staff(
             employee_code=f"EMP-F01-{suffix}",
@@ -48,38 +48,45 @@ def _seed_fairness_scenario() -> tuple[list[int], int, int]:
         session.add_all([s1, s2, day_shift, night_shift])
         session.flush()
 
-        session.add_all(
-            [
-                CoverageRequirement(shift_type_id=day_shift.id, required_staff=1),
-                CoverageRequirement(shift_type_id=night_shift.id, required_staff=1),
-            ]
-        )
+        cov_day = CoverageRequirement(shift_type_id=day_shift.id, required_staff=1)
+        cov_night = CoverageRequirement(shift_type_id=night_shift.id, required_staff=1)
+        session.add_all([cov_day, cov_night])
         session.commit()
-        return [s1.id, s2.id], day_shift.id, night_shift.id
 
+        s1_id, day_id = s1.id, day_shift.id
+        cov_ids = [cov_day.id, cov_night.id]
+        shift_ids = [day_shift.id, night_shift.id]
 
-def test_fairness_objective_balances_nights_and_honors_preferences() -> None:
-    staff_ids, day_id, night_id = _seed_fairness_scenario()
-    start = date(2026, 12, 14)
-
-    resp = client.post(
-        "/api/rosters/generate",
-        json={
-            "start_date": start.isoformat(),
-            "num_days": 4,
-            "regime": "shop_and_office",
-            "preferences": [
-                {
-                    "staff_id": staff_ids[0],
-                    "preferred_shift_type_ids": [day_id],
-                    "avoid_dates": ["2026-12-17"],
-                }
-            ],
-        },
-    )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["status"] in ("OPTIMAL", "FEASIBLE")
-    assert body["fairness"] is not None
-    assert 0.0 <= body["fairness"]["overall_score"] <= 100.0
-    assert body["fairness"]["night_max"] - body["fairness"]["night_min"] <= 1
+    try:
+        start = date(2026, 12, 14)
+        resp = client.post(
+            "/api/rosters/generate",
+            json={
+                "start_date": start.isoformat(),
+                "num_days": 4,
+                "regime": "shop_and_office",
+                "preferences": [
+                    {
+                        "staff_id": s1_id,
+                        "preferred_shift_type_ids": [day_id],
+                        "avoid_dates": ["2026-12-17"],
+                    }
+                ],
+            },
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["status"] in ("OPTIMAL", "FEASIBLE")
+        assert body["fairness"] is not None
+        assert 0.0 <= body["fairness"]["overall_score"] <= 100.0
+        assert body["fairness"]["night_max"] - body["fairness"]["night_min"] <= 1
+    finally:
+        # Clean up temporary ShiftTypes/CoverageRequirements so subsequent tests in shared CI DB see clean state
+        with SessionLocal() as session:
+            session.query(CoverageRequirement).filter(CoverageRequirement.id.in_(cov_ids)).delete(
+                synchronize_session=False
+            )
+            session.query(ShiftType).filter(ShiftType.id.in_(shift_ids)).delete(
+                synchronize_session=False
+            )
+            session.commit()
