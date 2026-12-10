@@ -1,6 +1,5 @@
-"""Tests for [SC-213] Assignment locking and manual override validation against SL-2026-v1."""
-
 from datetime import date, time
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
@@ -12,20 +11,35 @@ client = TestClient(app)
 
 
 def _seed_lock_override_data() -> tuple[int, int, int, int]:
-    """Ensure tables exist and seed 2 active staff plus Morning/Evening shift types."""
+    """Ensure tables exist and seed 2 active staff plus Morning/Evening shift types.
+
+    A unique suffix keeps codes, emails and names distinct, so the seed can run
+    once per test against the same database without unique-constraint errors.
+    """
     Base.metadata.create_all(bind=engine)
+    tag = uuid4().hex[:8]
     with SessionLocal() as session:
-        s1 = Staff(employee_code="EMP-L01", full_name="Nimal Perera", is_active=True)
-        s2 = Staff(employee_code="EMP-L02", full_name="Kasun Silva", is_active=True)
+        s1 = Staff(
+            employee_code=f"EMP-L01-{tag}",
+            full_name="Nimal Perera",
+            email=f"nimal.{tag}@example.com",
+            is_active=True,
+        )
+        s2 = Staff(
+            employee_code=f"EMP-L02-{tag}",
+            full_name="Kasun Silva",
+            email=f"kasun.{tag}@example.com",
+            is_active=True,
+        )
         evening = ShiftType(
-            name="Evening Shift",
+            name=f"Evening Shift {tag}",
             start_time=time(14, 0),
             end_time=time(22, 0),
             break_minutes=30,
             is_night=False,
         )
         morning = ShiftType(
-            name="Morning Shift",
+            name=f"Morning Shift {tag}",
             start_time=time(6, 0),
             end_time=time(14, 0),
             break_minutes=30,
