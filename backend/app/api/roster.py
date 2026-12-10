@@ -1,4 +1,4 @@
-"""FastAPI roster generation, assignment locking, and manual override validation endpoints."""
+"""FastAPI roster generation, assignment locking, manual override, and minimal-disruption repair endpoints."""
 
 from datetime import date, timedelta
 from typing import Literal
@@ -40,6 +40,7 @@ class AssignmentItem(BaseModel):
     net_minutes: int
     is_night: bool
     is_locked: bool = False
+    diff_status: Literal["UNCHANGED", "REASSIGNED", "ADDED"] = "UNCHANGED"
 
 
 class RosterGenerateResponse(BaseModel):
@@ -78,6 +79,36 @@ class ManualOverrideResponse(BaseModel):
     warnings: list[str]
 
 
+class AbsenceEntry(BaseModel):
+    staff_id: int
+    date: date | None = Field(
+        default=None,
+        description="Specific absent date; if omitted, staff member is unavailable for the full roster window.",
+    )
+
+
+class RosterRepairRequest(BaseModel):
+    start_date: date
+    num_days: int = Field(default=7, ge=1, le=31)
+    regime: Literal["shop_and_office", "factories_ordinance"] = "shop_and_office"
+    time_limit_seconds: float = Field(default=5.0, gt=0.1, le=30.0)
+    existing_assignments: list[AssignmentItem]
+    absences: list[AbsenceEntry] = Field(default_factory=list)
+    locked_assignments: list[LockedAssignmentInput] = Field(default_factory=list)
+
+
+class RosterRepairResponse(BaseModel):
+    status: Literal["OPTIMAL", "FEASIBLE", "INFEASIBLE"]
+    rule_pack_version: str
+    regime: str
+    total_assignments: int
+    unchanged_count: int
+    changed_count: int
+    removed_assignments: list[AssignmentItem]
+    assignments: list[AssignmentItem]
+    diagnostics: list[str]
+
+
 def _net_shift_minutes(shift: ShiftType) -> int:
     start_m = shift.start_time.hour * 60 + shift.start_time.minute
     end_m = shift.end_time.hour * 60 + shift.end_time.minute
@@ -93,6 +124,75 @@ def _shifts_violate_rest(prev_shift: ShiftType, next_shift: ShiftType, min_rest_
         prev_end += 24 * 60
     next_start = 24 * 60 + (next_shift.start_time.hour * 60 + next_shift.start_time.minute)
     return (next_start - prev_end) < min_rest_minutes
+
+
+def _add_statutory_constraints(
+    model: cp_model.CpModel,
+    x: dict[tuple[int, int, int], cp_model.IntVar],
+    staff_list: list[Staff],
+    shift_types: list[ShiftType],
+    days: list[date],
+    rules: dict,
+    shift_net_map: dict[int, int],
+) -> None:
+    """Attach HC-1, HC-2, HC-3, SL-HC-02/03, SL-HC-04, and SL-HC-06 hard constraints to the CP-SAT model."""
+    # HC-1: At most 1 shift per employee per calendar day
+    for emp in staff_list:
+        for d_idx in range(len(days)):
+            model.Add(sum(x[(emp.id, d_idx, st.id)] for st in shift_types) <= 1)
+
+    # HC-2 & HC-3: Minimum headcount and skill-specific coverage per shift per day
+    for d_idx in range(len(days)):
+        for st in shift_types:
+            cov = st.coverage_requirement
+            if cov is None:
+                continue
+            model.Add(sum(x[(emp.id, d_idx, st.id)] for emp in staff_list) >= cov.required_staff)
+
+            for req_skill in cov.skill_requirements:
+                target = req_skill.skill_name.strip().lower()
+                qualified_staff = [
+                    emp
+                    for emp in staff_list
+                    if any(ss.skill and ss.skill.name.strip().lower() == target for ss in emp.skills)
+                ]
+                model.Add(
+                    sum(x[(emp.id, d_idx, st.id)] for emp in qualified_staff) >= req_skill.required_count
+                )
+
+    # SL-HC-06: Minimum inter-shift rest (660 minutes = 11 hours default)
+    min_rest = rules["min_rest_between_shifts_minutes"]
+    for emp in staff_list:
+        for d_idx in range(len(days) - 1):
+            for prev_st in shift_types:
+                for next_st in shift_types:
+                    if _shifts_violate_rest(prev_st, next_st, min_rest):
+                        model.Add(x[(emp.id, d_idx, prev_st.id)] + x[(emp.id, d_idx + 1, next_st.id)] <= 1)
+
+    # SL-HC-02 + SL-HC-03 + SL-HC-04: Weekly regular + overtime cap & 1 full rest day per 7-day block
+    max_week_total = rules["max_weekly_regular_minutes"] + rules["max_weekly_overtime_minutes"]
+    for emp in staff_list:
+        contract_cap = (
+            (emp.contract.max_weekly_hours * 60 + rules["max_weekly_overtime_minutes"])
+            if emp.contract
+            else max_week_total
+        )
+        effective_weekly_cap = min(max_week_total, contract_cap)
+
+        for week_start in range(0, len(days), 7):
+            week_indices = list(range(week_start, min(week_start + 7, len(days))))
+            model.Add(
+                sum(
+                    x[(emp.id, d_idx, st.id)] * shift_net_map[st.id]
+                    for d_idx in week_indices
+                    for st in shift_types
+                )
+                <= effective_weekly_cap
+            )
+            if len(week_indices) == 7:
+                model.Add(
+                    sum(x[(emp.id, d_idx, st.id)] for d_idx in week_indices for st in shift_types) <= 6
+                )
 
 
 @router.post("/generate", response_model=RosterGenerateResponse)
@@ -135,7 +235,6 @@ def generate_roster(
     staff_id_set = {emp.id for emp in staff_list}
     shift_id_set = {st.id for st in shift_types}
 
-    # Validate any locked assignments before building model
     locked_keys: set[tuple[int, int, int]] = set()
     for lock in payload.locked_assignments:
         if lock.date not in day_index_map:
@@ -156,8 +255,6 @@ def generate_roster(
         locked_keys.add((lock.staff_id, day_index_map[lock.date], lock.shift_type_id))
 
     model = cp_model.CpModel()
-
-    # Decision variable x[staff_id, day_idx, shift_id] in {0, 1}
     x: dict[tuple[int, int, int], cp_model.IntVar] = {}
     for emp in staff_list:
         for d_idx in range(len(days)):
@@ -167,68 +264,9 @@ def generate_roster(
                 if (emp.id, d_idx, st.id) in locked_keys:
                     model.Add(var == 1)
 
-    # HC-1: At most 1 shift per employee per calendar day
-    for emp in staff_list:
-        for d_idx in range(len(days)):
-            model.Add(sum(x[(emp.id, d_idx, st.id)] for st in shift_types) <= 1)
-
-    # HC-2 & HC-3: Minimum headcount and skill-specific coverage per shift per day
-    for d_idx in range(len(days)):
-        for st in shift_types:
-            cov = st.coverage_requirement
-            if cov is None:
-                continue
-            model.Add(sum(x[(emp.id, d_idx, st.id)] for emp in staff_list) >= cov.required_staff)
-
-            for req_skill in cov.skill_requirements:
-                target = req_skill.skill_name.strip().lower()
-                qualified_staff = [
-                    emp
-                    for emp in staff_list
-                    if any(ss.skill and ss.skill.name.strip().lower() == target for ss in emp.skills)
-                ]
-                model.Add(
-                    sum(x[(emp.id, d_idx, st.id)] for emp in qualified_staff) >= req_skill.required_count
-                )
-
-    # SL-HC-06: Minimum inter-shift rest (660 minutes = 11 hours default)
-    min_rest = rules["min_rest_between_shifts_minutes"]
-    for emp in staff_list:
-        for d_idx in range(len(days) - 1):
-            for prev_st in shift_types:
-                for next_st in shift_types:
-                    if _shifts_violate_rest(prev_st, next_st, min_rest):
-                        model.Add(x[(emp.id, d_idx, prev_st.id)] + x[(emp.id, d_idx + 1, next_st.id)] <= 1)
-
-    # SL-HC-02 + SL-HC-03 + SL-HC-04: Weekly regular + overtime cap & 1 full rest day per 7-day block
-    max_week_total = rules["max_weekly_regular_minutes"] + rules["max_weekly_overtime_minutes"]
     shift_net_map = {st.id: _net_shift_minutes(st) for st in shift_types}
+    _add_statutory_constraints(model, x, staff_list, shift_types, days, rules, shift_net_map)
 
-    for emp in staff_list:
-        contract_cap = (
-            (emp.contract.max_weekly_hours * 60 + rules["max_weekly_overtime_minutes"])
-            if emp.contract
-            else max_week_total
-        )
-        effective_weekly_cap = min(max_week_total, contract_cap)
-
-        for week_start in range(0, len(days), 7):
-            week_indices = list(range(week_start, min(week_start + 7, len(days))))
-            model.Add(
-                sum(
-                    x[(emp.id, d_idx, st.id)] * shift_net_map[st.id]
-                    for d_idx in week_indices
-                    for st in shift_types
-                )
-                <= effective_weekly_cap
-            )
-            if len(week_indices) == 7:
-                # At least 1 full rest day (at most 6 working days in any full 7-day week)
-                model.Add(
-                    sum(x[(emp.id, d_idx, st.id)] for d_idx in week_indices for st in shift_types) <= 6
-                )
-
-    # Objective: Minimize night shifts & balance workload evenly across staff
     night_penalty = sum(
         x[(emp.id, d_idx, st.id)] * (10 if st.is_night else 1)
         for emp in staff_list
@@ -270,6 +308,7 @@ def generate_roster(
                             net_minutes=shift_net_map[st.id],
                             is_night=st.is_night,
                             is_locked=(emp.id, d_idx, st.id) in locked_keys,
+                            diff_status="UNCHANGED",
                         )
                     )
 
@@ -326,7 +365,6 @@ def override_and_lock_assignment(
                 detail=f"ShiftType with id={payload.new_shift_type_id} not found.",
             )
 
-    # Build candidate assignment list by replacing any existing shift for target_staff_id on target_date
     updated_assignments: list[AssignmentItem] = []
     existing_on_target: AssignmentItem | None = None
     for item in payload.assignments:
@@ -347,28 +385,25 @@ def override_and_lock_assignment(
             net_minutes=shift_net_map[new_shift.id],
             is_night=new_shift.is_night,
             is_locked=payload.is_locked,
+            diff_status="REASSIGNED",
         )
         updated_assignments.append(applied_item)
     elif existing_on_target is not None and payload.is_locked:
-        # Lock-only toggle on an existing assignment when new_shift_type_id is omitted
         applied_item = existing_on_target.model_copy(update={"is_locked": payload.is_locked})
         updated_assignments.append(applied_item)
 
-    # Re-validate all statutory rules for target_staff_id across the candidate schedule
     violations: list[str] = []
     emp_day_shifts: dict[int, list[AssignmentItem]] = {}
     for item in updated_assignments:
         if item.staff_id == staff.id and item.date in day_index_map:
             emp_day_shifts.setdefault(day_index_map[item.date], []).append(item)
 
-    # HC-1: Max 1 shift per calendar day
     for d_idx, items_on_day in emp_day_shifts.items():
         if len(items_on_day) > 1:
             violations.append(
                 f"[HC-1] {staff.full_name} has {len(items_on_day)} shifts on {days[d_idx].isoformat()} (max 1 allowed)."
             )
 
-    # SL-HC-06: Minimum 11h rest between consecutive days
     min_rest = rules["min_rest_between_shifts_minutes"]
     for d_idx in range(len(days) - 1):
         curr_items = emp_day_shifts.get(d_idx, [])
@@ -383,7 +418,6 @@ def override_and_lock_assignment(
                         f"{c_item.shift_name} ({days[d_idx].isoformat()}) and {n_item.shift_name} ({days[d_idx + 1].isoformat()})."
                     )
 
-    # SL-HC-02 + SL-HC-03 + SL-HC-04: Weekly hour cap & mandatory weekly rest day
     max_week_total = rules["max_weekly_regular_minutes"] + rules["max_weekly_overtime_minutes"]
     contract_cap = (
         (staff.contract.max_weekly_hours * 60 + rules["max_weekly_overtime_minutes"])
@@ -424,9 +458,8 @@ def override_and_lock_assignment(
             },
         )
 
-    # Check non-blocking coverage warnings for supervisor awareness
     warnings: list[str] = []
-    for d_idx, current_day in enumerate(days):
+    for current_day in days:
         d_str = current_day.isoformat()
         for st in shift_types:
             cov = st.coverage_requirement
@@ -450,4 +483,202 @@ def override_and_lock_assignment(
         assignments=updated_assignments,
         applied_override=applied_item,
         warnings=warnings,
+    )
+
+
+@router.post("/repair", response_model=RosterRepairResponse)
+def repair_roster_minimal_disruption(
+    payload: RosterRepairRequest,
+    session: Session = Depends(get_db_session),
+) -> RosterRepairResponse:
+    """Re-solve a roster after staff absences with minimal perturbation to existing assignments."""
+    rules = get_regime_rules(regime=payload.regime)
+
+    staff_list = session.scalars(
+        select(Staff)
+        .where(Staff.is_active.is_(True))
+        .options(selectinload(Staff.contract), selectinload(Staff.skills).selectinload(StaffSkill.skill))
+        .order_by(Staff.id)
+    ).all()
+
+    shift_types = session.scalars(
+        select(ShiftType)
+        .options(
+            selectinload(ShiftType.coverage_requirement).selectinload(
+                CoverageRequirement.skill_requirements
+            )
+        )
+        .order_by(ShiftType.id)
+    ).all()
+
+    if not staff_list or not shift_types:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Active staff and shift types are required to repair a roster.",
+        )
+
+    days = [payload.start_date + timedelta(days=offset) for offset in range(payload.num_days)]
+    day_index_map = {d: idx for idx, d in enumerate(days)}
+    day_str_index_map = {d.isoformat(): idx for idx, d in enumerate(days)}
+
+    # Build blocked (staff_id, day_idx) pairs from absences
+    blocked_staff_days: set[tuple[int, int]] = set()
+    for absence in payload.absences:
+        if absence.date is None:
+            for d_idx in range(len(days)):
+                blocked_staff_days.add((absence.staff_id, d_idx))
+        elif absence.date in day_index_map:
+            blocked_staff_days.add((absence.staff_id, day_index_map[absence.date]))
+
+    # Collect existing assignments & locked keys (from both existing_assignments.is_locked and locked_assignments)
+    prev_keys: set[tuple[int, int, int]] = set()
+    prev_slot_to_staff: dict[tuple[str, int], set[int]] = {}
+    locked_keys: set[tuple[int, int, int]] = set()
+
+    for item in payload.existing_assignments:
+        if item.date in day_str_index_map:
+            d_idx = day_str_index_map[item.date]
+            key = (item.staff_id, d_idx, item.shift_type_id)
+            prev_keys.add(key)
+            prev_slot_to_staff.setdefault((item.date, item.shift_type_id), set()).add(item.staff_id)
+            if item.is_locked:
+                locked_keys.add(key)
+
+    for lock in payload.locked_assignments:
+        if lock.date in day_index_map:
+            locked_keys.add((lock.staff_id, day_index_map[lock.date], lock.shift_type_id))
+
+    # Detect impossible lock + absence conflict immediately
+    for staff_id, d_idx, _ in locked_keys:
+        if (staff_id, d_idx) in blocked_staff_days:
+            return RosterRepairResponse(
+                status="INFEASIBLE",
+                rule_pack_version=rules["rule_pack_version"],
+                regime=payload.regime,
+                total_assignments=0,
+                unchanged_count=0,
+                changed_count=0,
+                removed_assignments=[],
+                assignments=[],
+                diagnostics=[
+                    f"Conflict: staff_id={staff_id} is both locked and marked absent on {days[d_idx].isoformat()}.",
+                    "Unlock the assignment or clear the absence before running minimal-disruption repair.",
+                ],
+            )
+
+    model = cp_model.CpModel()
+    x: dict[tuple[int, int, int], cp_model.IntVar] = {}
+    for emp in staff_list:
+        for d_idx in range(len(days)):
+            for st in shift_types:
+                key = (emp.id, d_idx, st.id)
+                var = model.NewBoolVar(f"x_{emp.id}_{d_idx}_{st.id}")
+                x[key] = var
+
+                # Block absent staff on unavailable dates
+                if (emp.id, d_idx) in blocked_staff_days:
+                    model.Add(var == 0)
+                # Pin locked assignments
+                elif key in locked_keys:
+                    model.Add(var == 1)
+
+                # Warm-start hint from previous roster when not blocked
+                if (emp.id, d_idx) not in blocked_staff_days:
+                    model.AddHint(var, 1 if key in prev_keys else 0)
+
+    shift_net_map = {st.id: _net_shift_minutes(st) for st in shift_types}
+    _add_statutory_constraints(model, x, staff_list, shift_types, days, rules, shift_net_map)
+
+    # Objective: Strongly penalize any deviation from existing_assignments (Hamming distance),
+    # with a small secondary tie-breaker for night-shift minimization.
+    perturbation_terms: list[cp_model.LinearExpr] = []
+    for emp in staff_list:
+        for d_idx in range(len(days)):
+            for st in shift_types:
+                key = (emp.id, d_idx, st.id)
+                var = x[key]
+                night_tiebreak = 5 if st.is_night else 1
+                if key in prev_keys:
+                    # Reward keeping existing assignment (penalize 1 - var by 100)
+                    perturbation_terms.append((1 - var) * 100 + var * night_tiebreak)
+                else:
+                    # Penalize newly added assignment by 100
+                    perturbation_terms.append(var * (100 + night_tiebreak))
+
+    model.Minimize(sum(perturbation_terms))
+
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = payload.time_limit_seconds
+    solve_status = solver.Solve(model)
+
+    if solve_status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return RosterRepairResponse(
+            status="INFEASIBLE",
+            rule_pack_version=rules["rule_pack_version"],
+            regime=payload.regime,
+            total_assignments=0,
+            unchanged_count=0,
+            changed_count=0,
+            removed_assignments=[],
+            assignments=[],
+            diagnostics=[
+                f"No feasible repair found under {rules['rule_pack_version']} ({payload.regime}) after applying absences.",
+                "Available active staff cannot cover required shifts without breaching 11h rest, weekly hour caps, or skill quotas.",
+            ],
+        )
+
+    repaired_assignments: list[AssignmentItem] = []
+    new_keys: set[tuple[int, int, int]] = set()
+    unchanged_count = 0
+    changed_count = 0
+
+    for d_idx, current_day in enumerate(days):
+        d_str = current_day.isoformat()
+        for st in shift_types:
+            for emp in staff_list:
+                key = (emp.id, d_idx, st.id)
+                if solver.Value(x[key]) == 1:
+                    new_keys.add(key)
+                    if key in prev_keys:
+                        diff_label: Literal["UNCHANGED", "REASSIGNED", "ADDED"] = "UNCHANGED"
+                        unchanged_count += 1
+                    elif (d_str, st.id) in prev_slot_to_staff:
+                        diff_label = "REASSIGNED"
+                        changed_count += 1
+                    else:
+                        diff_label = "ADDED"
+                        changed_count += 1
+
+                    repaired_assignments.append(
+                        AssignmentItem(
+                            date=d_str,
+                            shift_type_id=st.id,
+                            shift_name=st.name,
+                            staff_id=emp.id,
+                            employee_code=emp.employee_code,
+                            staff_name=emp.full_name,
+                            net_minutes=shift_net_map[st.id],
+                            is_night=st.is_night,
+                            is_locked=key in locked_keys,
+                            diff_status=diff_label,
+                        )
+                    )
+
+    removed_assignments = [
+        item
+        for item in payload.existing_assignments
+        if item.date in day_str_index_map
+        and (item.staff_id, day_str_index_map[item.date], item.shift_type_id) not in new_keys
+    ]
+
+    return RosterRepairResponse(
+        status="OPTIMAL" if solve_status == cp_model.OPTIMAL else "FEASIBLE",
+        rule_pack_version=rules["rule_pack_version"],
+        regime=payload.regime,
+        total_assignments=len(repaired_assignments),
+        unchanged_count=unchanged_count,
+        changed_count=changed_count,
+        removed_assignments=removed_assignments,
+        assignments=repaired_assignments,
+        diagnostics=[],
     )
