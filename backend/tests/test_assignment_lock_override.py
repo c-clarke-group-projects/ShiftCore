@@ -4,7 +4,7 @@ from datetime import date, time
 
 from fastapi.testclient import TestClient
 
-from app.core.database import SessionLocal
+from app.core.database import Base, SessionLocal, engine
 from app.main import app
 from app.models import CoverageRequirement, ShiftType, Staff
 
@@ -12,7 +12,8 @@ client = TestClient(app)
 
 
 def _seed_lock_override_data() -> tuple[int, int, int, int]:
-    """Create 2 active staff and 2 shift types (Evening ending 22:00 and Morning starting 06:00)."""
+    """Ensure tables exist and seed 2 active staff plus Morning/Evening shift types."""
+    Base.metadata.create_all(bind=engine)
     with SessionLocal() as session:
         s1 = Staff(employee_code="EMP-L01", full_name="Nimal Perera", is_active=True)
         s2 = Staff(employee_code="EMP-L02", full_name="Kasun Silva", is_active=True)
@@ -39,7 +40,7 @@ def _seed_lock_override_data() -> tuple[int, int, int, int]:
 
 
 def test_locked_assignment_respected_by_solver() -> None:
-    s1_id, s2_id, morning_id, _ = _seed_lock_override_data()
+    _, s2_id, morning_id, _ = _seed_lock_override_data()
     start = date(2026, 12, 14)
 
     resp = client.post(
@@ -108,4 +109,3 @@ def test_manual_override_rejects_rest_violation_and_accepts_valid_lock() -> None
     assert invalid_resp.status_code == 422
     detail = invalid_resp.json()["detail"]
     assert any("SL-HC-06" in msg for msg in detail["violations"])
-    
