@@ -1,6 +1,9 @@
 from app.models.models import (
     Contract,
     CoverageRequirement,
+    LeaveRequest,
+    LeaveStatus,
+    LeaveType,
     ShiftType,
     Site,
     Skill,
@@ -14,6 +17,9 @@ from app.models.models import (
 __all__ = [
     "Contract",
     "CoverageRequirement",
+    "LeaveRequest",
+    "LeaveStatus",
+    "LeaveType",
     "ShiftType",
     "Site",
     "Skill",

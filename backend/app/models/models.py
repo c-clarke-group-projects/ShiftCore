@@ -6,6 +6,8 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Date,
+    Float,
     ForeignKey,
     Integer,
     String,
@@ -21,6 +23,18 @@ class UserRole(str, enum.Enum):
     ADMIN = "admin"
     SUPERVISOR = "supervisor"
     STAFF = "staff"
+
+
+class LeaveType(str, enum.Enum):
+    ANNUAL = "annual"
+    MEDICAL = "medical"
+    UNAVAILABILITY = "unavailability"
+
+
+class LeaveStatus(str, enum.Enum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
 
 
 class Site(Base):
@@ -50,10 +64,12 @@ class Staff(Base):
     email = Column(String(255), unique=True, index=True, nullable=False)
     role_title = Column(String(100), nullable=False)
     site_id = Column(Integer, ForeignKey("sites.id"), nullable=True)
+    hourly_rate = Column(Float, default=650.0, nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
 
     contract = relationship("Contract", back_populates="staff", uselist=False, cascade="all, delete-orphan")
     skills = relationship("StaffSkill", back_populates="staff", cascade="all, delete-orphan")
+    leave_requests = relationship("LeaveRequest", back_populates="staff", cascade="all, delete-orphan")
 
 
 class Skill(Base):
@@ -86,6 +102,23 @@ class Contract(Base):
     min_rest_hours = Column(Integer, default=11, nullable=False)
 
     staff = relationship("Staff", back_populates="contract")
+
+
+class LeaveRequest(Base):
+    __tablename__ = "leave_requests"
+    __table_args__ = (
+        CheckConstraint("end_date >= start_date", name="ck_leave_requests_valid_dates"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    staff_id = Column(Integer, ForeignKey("staff.id", ondelete="CASCADE"), index=True, nullable=False)
+    leave_type = Column(String(32), default=LeaveType.ANNUAL.value, nullable=False)
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
+    reason = Column(String(255), nullable=True)
+    status = Column(String(32), default=LeaveStatus.PENDING.value, nullable=False)
+
+    staff = relationship("Staff", back_populates="leave_requests")
 
 
 class ShiftType(Base):
