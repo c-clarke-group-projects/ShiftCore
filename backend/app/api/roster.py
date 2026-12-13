@@ -1,16 +1,24 @@
-"""FastAPI roster generation, fairness optimization, locking, override, and minimal-disruption repair endpoints."""
+﻿"""FastAPI roster generation, fairness optimization, locking, override, repair, and background solver jobs."""
 
 from datetime import date as DateType, timedelta
 from typing import Literal
+from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from ortools.sat.python import cp_model
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.core.database import get_db_session
-from app.models import CoverageRequirement, ShiftType, Staff, StaffSkill
+from app.core.database import SessionLocal, get_db_session
+from app.models import (
+    CoverageRequirement,
+    LeaveRequest,
+    LeaveStatus,
+    ShiftType,
+    Staff,
+    StaffSkill,
+)
 from app.rules.loader import get_regime_rules
 
 router = APIRouter(prefix="/api/rosters", tags=["roster solver"])
@@ -77,6 +85,17 @@ class RosterGenerateResponse(BaseModel):
     assignments: list[AssignmentItem]
     fairness: FairnessMetrics | None = None
     diagnostics: list[str]
+
+
+class RosterJobStatusResponse(BaseModel):
+    job_id: str
+    status: Literal["PENDING", "RUNNING", "COMPLETED", "FAILED"]
+    time_limit_seconds: float
+    result: RosterGenerateResponse | None = None
+    error: str | None = None
+
+
+_SOLVER_JOBS: dict[str, RosterJobStatusResponse] = {}
 
 
 class ManualOverrideRequest(BaseModel):
@@ -153,6 +172,32 @@ def _shifts_violate_rest(prev_shift: ShiftType, next_shift: ShiftType, min_rest_
     return (next_start - prev_end) < min_rest_minutes
 
 
+def _approved_leave_blocks(
+    session: Session,
+    days: list[DateType],
+    day_index_map: dict[DateType, int],
+) -> set[tuple[int, int]]:
+    """[SC-203] Fetch all approved leave/medical/unavailability blocks overlapping the roster window."""
+    if not days:
+        return set()
+    rows = session.scalars(
+        select(LeaveRequest).where(
+            LeaveRequest.status == LeaveStatus.APPROVED.value,
+            LeaveRequest.start_date <= days[-1],
+            LeaveRequest.end_date >= days[0],
+        )
+    ).all()
+    blocked: set[tuple[int, int]] = set()
+    for lv in rows:
+        cur = max(lv.start_date, days[0])
+        end = min(lv.end_date, days[-1])
+        while cur <= end:
+            if cur in day_index_map:
+                blocked.add((lv.staff_id, day_index_map[cur]))
+            cur += timedelta(days=1)
+    return blocked
+
+
 def _compute_fairness_metrics(
     assignments: list[AssignmentItem],
     staff_list: list[Staff],
@@ -178,7 +223,6 @@ def _compute_fairness_metrics(
     weekend_counts = {emp.id: 0 for emp in staff_list}
     ot_minutes = {emp.id: 0 for emp in staff_list}
 
-    # Weekly regular cap per employee
     reg_cap_map = {
         emp.id: (
             min(rules["max_weekly_regular_minutes"], emp.contract.max_weekly_hours * 60)
@@ -211,7 +255,6 @@ def _compute_fairness_metrics(
     wknd_min, wknd_max = min(weekend_counts.values()), max(weekend_counts.values())
     ot_min, ot_max = min(ot_minutes.values()), max(ot_minutes.values())
 
-    # Preference satisfaction rate across assignments belonging to staff with stated preferences
     pref_checked = 0
     pref_matched = 0
     for item in assignments:
@@ -229,7 +272,6 @@ def _compute_fairness_metrics(
 
     pref_rate = round((pref_matched / pref_checked) * 100.0, 1) if pref_checked > 0 else 100.0
 
-    # Combine spread penalties into a bounded 0-100 score
     night_spread_pen = (night_max - night_min) * 8.0
     wknd_spread_pen = (wknd_max - wknd_min) * 8.0
     ot_spread_pen = ((ot_max - ot_min) / 60.0) * 3.0
@@ -313,11 +355,8 @@ def _add_statutory_constraints(
                 )
 
 
-@router.post("/generate", response_model=RosterGenerateResponse)
-def generate_roster(
-    payload: RosterGenerateRequest,
-    session: Session = Depends(get_db_session),
-) -> RosterGenerateResponse:
+def _solve_roster_sync(payload: RosterGenerateRequest, session: Session) -> RosterGenerateResponse:
+    """Core synchronous CP-SAT roster solver shared by /generate and /jobs."""
     rules = get_regime_rules(regime=payload.regime)
 
     staff_list = session.scalars(
@@ -353,6 +392,8 @@ def generate_roster(
     staff_id_set = {emp.id for emp in staff_list}
     shift_id_set = {st.id for st in shift_types}
 
+    leave_blocks = _approved_leave_blocks(session, days, day_index_map)
+
     locked_keys: set[tuple[int, int, int]] = set()
     for lock in payload.locked_assignments:
         if lock.date not in day_index_map:
@@ -370,7 +411,20 @@ def generate_roster(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
                 detail=f"Locked shift_type_id={lock.shift_type_id} does not exist.",
             )
-        locked_keys.add((lock.staff_id, day_index_map[lock.date], lock.shift_type_id))
+        d_idx = day_index_map[lock.date]
+        if (lock.staff_id, d_idx) in leave_blocks:
+            return RosterGenerateResponse(
+                status="INFEASIBLE",
+                rule_pack_version=rules["rule_pack_version"],
+                regime=payload.regime,
+                total_assignments=0,
+                assignments=[],
+                fairness=None,
+                diagnostics=[
+                    f"Conflict: staff_id={lock.staff_id} has approved leave on {lock.date.isoformat()} and cannot be locked to a shift.",
+                ],
+            )
+        locked_keys.add((lock.staff_id, d_idx, lock.shift_type_id))
 
     model = cp_model.CpModel()
     x: dict[tuple[int, int, int], cp_model.IntVar] = {}
@@ -379,17 +433,14 @@ def generate_roster(
             for st in shift_types:
                 var = model.NewBoolVar(f"x_{emp.id}_{d_idx}_{st.id}")
                 x[(emp.id, d_idx, st.id)] = var
-                if (emp.id, d_idx, st.id) in locked_keys:
+                if (emp.id, d_idx) in leave_blocks:
+                    model.Add(var == 0)
+                elif (emp.id, d_idx, st.id) in locked_keys:
                     model.Add(var == 1)
 
     shift_net_map = {st.id: _net_shift_minutes(st) for st in shift_types}
     _add_statutory_constraints(model, x, staff_list, shift_types, days, rules, shift_net_map)
 
-    # Multi-objective fairness terms ([SC-212]):
-    # 1. Night shift spread (max_nights - min_nights)
-    # 2. Weekend shift spread (max_weekends - min_weekends)
-    # 3. Weekly overtime spread (max_overtime_mins - min_overtime_mins)
-    # 4. Staff shift & date preferences
     weights = payload.fairness_weights
     num_days = len(days)
     night_shift_ids = [st.id for st in shift_types if st.is_night]
@@ -397,13 +448,11 @@ def generate_roster(
 
     objective_terms: list[cp_model.LinearExpr] = []
 
-    # Base slight preference for daytime over unnecessary night assignments
     for emp in staff_list:
         for d_idx in range(num_days):
             for st in shift_types:
                 objective_terms.append(x[(emp.id, d_idx, st.id)] * (65 if st.is_night else 60))
 
-    # 1. Night balance
     if night_shift_ids and weights.night_balance_weight > 0:
         night_vars = []
         for emp in staff_list:
@@ -419,7 +468,6 @@ def generate_roster(
         model.AddMinEquality(min_nights, night_vars)
         objective_terms.append((max_nights - min_nights) * weights.night_balance_weight)
 
-    # 2. Weekend balance
     if weekend_day_indices and weights.weekend_balance_weight > 0:
         wknd_vars = []
         for emp in staff_list:
@@ -435,7 +483,6 @@ def generate_roster(
         model.AddMinEquality(min_wknds, wknd_vars)
         objective_terms.append((max_wknds - min_wknds) * weights.weekend_balance_weight)
 
-    # 3. Overtime balance (in 30-min units for crisp CP-SAT scaling)
     if weights.overtime_balance_weight > 0:
         max_possible_ot = num_days * 24 * 60
         ot_vars = []
@@ -469,12 +516,10 @@ def generate_roster(
         min_ot = model.NewIntVar(0, max_possible_ot, "min_ot")
         model.AddMaxEquality(max_ot, ot_vars)
         model.AddMinEquality(min_ot, ot_vars)
-        # Scale minutes by // 30 so 1 hour of overtime spread carries weight ~ 2 * overtime_balance_weight
         ot_spread_units = model.NewIntVar(0, max_possible_ot // 30 + 1, "ot_spread_units")
         model.AddDivisionEquality(ot_spread_units, max_ot - min_ot, 30)
         objective_terms.append(ot_spread_units * weights.overtime_balance_weight)
 
-    # 4. Staff shift & date preferences
     pref_map = {p.staff_id: p for p in payload.preferences}
     if pref_map and weights.preference_weight > 0:
         for emp in staff_list:
@@ -506,7 +551,7 @@ def generate_roster(
             fairness=None,
             diagnostics=[
                 f"No feasible roster found under {rules['rule_pack_version']} ({payload.regime}).",
-                "Check that active staff count, locked assignments, and skill quotas satisfy daily shift coverage alongside 11h rest and 1 weekly rest day.",
+                "Check that active staff count, approved leaves, locked assignments, and skill quotas satisfy daily shift coverage alongside 11h rest and 1 weekly rest day.",
             ],
         )
 
@@ -541,6 +586,61 @@ def generate_roster(
         fairness=fairness_metrics,
         diagnostics=[],
     )
+
+
+def _run_background_solver_job(job_id: str, payload: RosterGenerateRequest) -> None:
+    """[SC-215] Background worker executing CP-SAT roster solve with time limit."""
+    job = _SOLVER_JOBS.get(job_id)
+    if job is None:
+        return
+    job.status = "RUNNING"
+    try:
+        with SessionLocal() as session:
+            result = _solve_roster_sync(payload=payload, session=session)
+        job.result = result
+        job.status = "COMPLETED"
+    except Exception as exc:
+        job.error = str(exc)
+        job.status = "FAILED"
+
+
+@router.post("/generate", response_model=RosterGenerateResponse)
+def generate_roster(
+    payload: RosterGenerateRequest,
+    session: Session = Depends(get_db_session),
+) -> RosterGenerateResponse:
+    return _solve_roster_sync(payload=payload, session=session)
+
+
+@router.post("/jobs", response_model=RosterJobStatusResponse, status_code=status.HTTP_202_ACCEPTED)
+def enqueue_roster_solver_job(
+    payload: RosterGenerateRequest,
+    background_tasks: BackgroundTasks,
+) -> RosterJobStatusResponse:
+    """[SC-215] Enqueue an asynchronous CP-SAT solver job with configurable time_limit_seconds."""
+    job_id = uuid4().hex
+    job = RosterJobStatusResponse(
+        job_id=job_id,
+        status="PENDING",
+        time_limit_seconds=payload.time_limit_seconds,
+        result=None,
+        error=None,
+    )
+    _SOLVER_JOBS[job_id] = job
+    background_tasks.add_task(_run_background_solver_job, job_id, payload)
+    return job
+
+
+@router.get("/jobs/{job_id}", response_model=RosterJobStatusResponse)
+def get_roster_solver_job(job_id: str) -> RosterJobStatusResponse:
+    """[SC-215] Poll background solver job status and completed roster payload."""
+    job = _SOLVER_JOBS.get(job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Solver job '{job_id}' not found.",
+        )
+    return job
 
 
 @router.post("/assignments/override", response_model=ManualOverrideResponse)
@@ -712,7 +812,7 @@ def repair_roster_minimal_disruption(
     payload: RosterRepairRequest,
     session: Session = Depends(get_db_session),
 ) -> RosterRepairResponse:
-    """Re-solve a roster after staff absences with minimal perturbation to existing assignments."""
+    """Re-solve a roster after staff absences and approved leaves with minimal perturbation."""
     rules = get_regime_rules(regime=payload.regime)
 
     staff_list = session.scalars(
@@ -742,7 +842,7 @@ def repair_roster_minimal_disruption(
     day_index_map = {d: idx for idx, d in enumerate(days)}
     day_str_index_map = {d.isoformat(): idx for idx, d in enumerate(days)}
 
-    blocked_staff_days: set[tuple[int, int]] = set()
+    blocked_staff_days: set[tuple[int, int]] = _approved_leave_blocks(session, days, day_index_map)
     for absence in payload.absences:
         if absence.date is None:
             for d_idx in range(len(days)):
@@ -779,7 +879,7 @@ def repair_roster_minimal_disruption(
                 removed_assignments=[],
                 assignments=[],
                 diagnostics=[
-                    f"Conflict: staff_id={staff_id} is both locked and marked absent on {days[d_idx].isoformat()}.",
+                    f"Conflict: staff_id={staff_id} is both locked and marked absent/on leave on {days[d_idx].isoformat()}.",
                     "Unlock the assignment or clear the absence before running minimal-disruption repair.",
                 ],
             )
