@@ -1,13 +1,25 @@
-"""FastAPI endpoints exposing Sri Lankan statutory rule packs and shift compliance checks."""
+"""FastAPI endpoints exposing Sri Lankan statutory rule packs, shift checks, cost estimation, and independent roster validation."""
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
+from app.core.database import get_db_session
 from app.rules.loader import (
     DEFAULT_RULE_PACK_VERSION,
     get_regime_rules,
     load_rule_pack,
     validate_shift_against_regime,
+)
+from app.services.cost_estimator import (
+    CostEstimateRequest,
+    CostEstimateResponse,
+    estimate_roster_cost,
+)
+from app.services.independent_validator import (
+    IndependentValidationRequest,
+    IndependentValidationResponse,
+    audit_roster_independently,
 )
 
 router = APIRouter(prefix="/compliance", tags=["compliance"])
@@ -68,3 +80,24 @@ def validate_shift(payload: ShiftComplianceRequest) -> ShiftComplianceResponse:
         regime=payload.regime,
         violations=violations,
     )
+
+
+@router.post("/cost-estimate", response_model=CostEstimateResponse)
+def compute_cost_estimate(payload: CostEstimateRequest) -> CostEstimateResponse:
+    """[SC-206] Calculate regular, overtime, weekly holiday, and Poya Day payroll cost estimates."""
+    try:
+        return estimate_roster_cost(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/validate-roster", response_model=IndependentValidationResponse)
+def validate_roster_independently(
+    payload: IndependentValidationRequest,
+    session: Session = Depends(get_db_session),
+) -> IndependentValidationResponse:
+    """[SC-214] Run standalone compliance audit independently of the CP-SAT solver."""
+    try:
+        return audit_roster_independently(payload=payload, session=session)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
