@@ -12,6 +12,19 @@ interface AssignmentItem {
   staff_name: string;
   net_minutes: number;
   is_night: boolean;
+  is_locked?: boolean;
+  diff_status?: "UNCHANGED" | "REASSIGNED" | "ADDED";
+}
+
+interface FairnessMetrics {
+  overall_score: number;
+  night_min: number;
+  night_max: number;
+  weekend_min: number;
+  weekend_max: number;
+  overtime_min_minutes: number;
+  overtime_max_minutes: number;
+  preference_match_rate: number;
 }
 
 interface RosterGenerateResponse {
@@ -20,7 +33,38 @@ interface RosterGenerateResponse {
   regime: StatutoryRegime;
   total_assignments: number;
   assignments: AssignmentItem[];
+  fairness?: FairnessMetrics | null;
   diagnostics: string[];
+}
+
+interface RosterRepairResponse {
+  status: "OPTIMAL" | "FEASIBLE" | "INFEASIBLE";
+  rule_pack_version: string;
+  regime: StatutoryRegime;
+  total_assignments: number;
+  unchanged_count: number;
+  changed_count: number;
+  removed_assignments: AssignmentItem[];
+  assignments: AssignmentItem[];
+  diagnostics: string[];
+}
+
+interface IndependentValidationResponse {
+  valid: boolean;
+  rule_pack_version: string;
+  regime: string;
+  checked_assignments: number;
+  violation_count: number;
+  findings: { rule_code: string; severity: string; message: string }[];
+}
+
+interface CostEstimateResponse {
+  currency: string;
+  total_regular_hours: number;
+  total_overtime_hours: number;
+  total_weekly_holiday_hours: number;
+  total_poya_holiday_hours: number;
+  grand_total_lkr: number;
 }
 
 function getNextMondayISO(): string {
@@ -68,10 +112,28 @@ export default function RosterPage() {
   const [error, setError] = useState("");
   const [roster, setRoster] = useState<RosterGenerateResponse | null>(null);
 
+  // [SC-208] Mark Absent & Auto-Repair Modal + Diff Summary
+  const [repairModalOpen, setRepairModalOpen] = useState(false);
+  const [absentStaffId, setAbsentStaffId] = useState<number>(0);
+  const [absentDate, setAbsentDate] = useState<string>("");
+  const [repairing, setRepairing] = useState(false);
+  const [repairSummary, setRepairSummary] = useState<{
+    unchanged: number;
+    changed: number;
+    removed: AssignmentItem[];
+  } | null>(null);
+
+  // [SC-214] Independent Validator & [SC-206] Cost Estimate Diagnostics Drawer
+  const [auditResult, setAuditResult] = useState<IndependentValidationResponse | null>(null);
+  const [costResult, setCostResult] = useState<CostEstimateResponse | null>(null);
+
   const handleGenerate = async (e: FormEvent) => {
     e.preventDefault();
     setGenerating(true);
     setError("");
+    setRepairSummary(null);
+    setAuditResult(null);
+    setCostResult(null);
 
     try {
       const res = await apiClient.post<RosterGenerateResponse>("/rosters/generate", {
@@ -82,6 +144,10 @@ export default function RosterPage() {
       });
       setRoster(res.data);
       setShiftFilter("ALL");
+      if (res.data.assignments.length > 0) {
+        setAbsentStaffId(res.data.assignments[0].staff_id);
+        setAbsentDate(res.data.assignments[0].date);
+      }
     } catch (err: unknown) {
       const detail =
         (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
@@ -95,11 +161,120 @@ export default function RosterPage() {
     }
   };
 
+  const handleAutoRepair = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!roster || !absentStaffId) return;
+    setRepairing(true);
+    setError("");
+
+    try {
+      const res = await apiClient.post<RosterRepairResponse>("/rosters/repair", {
+        start_date: startDate,
+        num_days: Number(numDays),
+        regime,
+        time_limit_seconds: 8.0,
+        existing_assignments: roster.assignments,
+        absences: [
+          {
+            staff_id: Number(absentStaffId),
+            date: absentDate || null,
+          },
+        ],
+      });
+
+      if (res.data.status === "INFEASIBLE") {
+        setRoster({
+          status: "INFEASIBLE",
+          rule_pack_version: res.data.rule_pack_version,
+          regime: res.data.regime,
+          total_assignments: 0,
+          assignments: [],
+          diagnostics: res.data.diagnostics,
+        });
+      } else {
+        setRoster({
+          status: res.data.status,
+          rule_pack_version: res.data.rule_pack_version,
+          regime: res.data.regime,
+          total_assignments: res.data.total_assignments,
+          assignments: res.data.assignments,
+          fairness: roster.fairness,
+          diagnostics: res.data.diagnostics,
+        });
+        setRepairSummary({
+          unchanged: res.data.unchanged_count,
+          changed: res.data.changed_count,
+          removed: res.data.removed_assignments,
+        });
+      }
+      setRepairModalOpen(false);
+    } catch {
+      setError("Auto-repair failed. Verify backend API is running.");
+    } finally {
+      setRepairing(false);
+    }
+  };
+
+  const handleRunAuditAndCost = async () => {
+    if (!roster || roster.assignments.length === 0) return;
+    try {
+      const [valRes, costRes] = await Promise.all([
+        apiClient.post<IndependentValidationResponse>(
+          "/compliance/validate-roster",
+          {
+            start_date: startDate,
+            num_days: Number(numDays),
+            regime,
+            assignments: roster.assignments.map((a) => ({
+              date: a.date,
+              shift_type_id: a.shift_type_id,
+              staff_id: a.staff_id,
+            })),
+          },
+          { baseURL: "http://localhost:8000" }
+        ),
+        apiClient.post<CostEstimateResponse>(
+          "/compliance/cost-estimate",
+          {
+            regime,
+            assignments: roster.assignments.map((a) => ({
+              date: a.date,
+              staff_id: a.staff_id,
+              staff_name: a.staff_name,
+              net_minutes: a.net_minutes,
+              is_night: a.is_night,
+            })),
+          },
+          { baseURL: "http://localhost:8000" }
+        ),
+      ]);
+      setAuditResult(valRes.data);
+      setCostResult(costRes.data);
+    } catch {
+      setError("Could not run independent compliance audit or cost estimate.");
+    }
+  };
+
   const dateColumns = useMemo(() => buildDateRange(startDate, numDays), [startDate, numDays]);
 
   const distinctShifts = useMemo(() => {
     if (!roster) return [];
     return Array.from(new Set(roster.assignments.map((a) => a.shift_name)));
+  }, [roster]);
+
+  const scheduledStaffOptions = useMemo(() => {
+    if (!roster) return [];
+    const seen = new Map<number, { staff_id: number; employee_code: string; staff_name: string }>();
+    for (const a of roster.assignments) {
+      if (!seen.has(a.staff_id)) {
+        seen.set(a.staff_id, {
+          staff_id: a.staff_id,
+          employee_code: a.employee_code,
+          staff_name: a.staff_name,
+        });
+      }
+    }
+    return Array.from(seen.values());
   }, [roster]);
 
   const filteredAssignments = useMemo(() => {
@@ -154,6 +329,7 @@ export default function RosterPage() {
       "Shift Name",
       "Net Hours",
       "Night Shift",
+      "Diff Status",
       "Regime",
       "Rule Pack",
     ];
@@ -164,6 +340,7 @@ export default function RosterPage() {
       `"${a.shift_name.replace(/"/g, '""')}"`,
       (a.net_minutes / 60).toFixed(2),
       a.is_night ? "Yes" : "No",
+      a.diff_status || "UNCHANGED",
       roster.regime,
       roster.rule_pack_version,
     ]);
@@ -203,7 +380,7 @@ export default function RosterPage() {
               CP-SAT Statutory Roster Generator
             </h1>
             <p style={{ fontSize: "0.8125rem", color: "var(--color-text-muted)", marginTop: "0.2rem" }}>
-              Generates feasible schedules enforcing Sri Lankan 11h rest (SL-HC-06), weekly rest days (SL-HC-04), and coverage quotas.
+              Enforces Sri Lankan 11h rest (SL-HC-06), weekly rest days (SL-HC-04), approved leaves, and minimal-disruption repair.
             </p>
           </div>
           <span
@@ -281,7 +458,7 @@ export default function RosterPage() {
                 border: "1px solid var(--color-border)",
               }}
             >
-              <option value="shop_and_office">Shop & Office Act (45h/wk)</option>
+              <option value="shop_and_office">Shop &amp; Office Act (45h/wk)</option>
               <option value="factories_ordinance">Factories Ordinance (48h/wk)</option>
             </select>
           </div>
@@ -309,8 +486,8 @@ export default function RosterPage() {
           style={{
             padding: "0.875rem 1rem",
             borderRadius: "0.5rem",
-            backgroundColor: "var(--color-danger-bg)",
-            color: "var(--color-danger-text)",
+            backgroundColor: "#fee2e2",
+            color: "#991b1b",
             fontSize: "0.875rem",
             fontWeight: 500,
           }}
@@ -344,6 +521,42 @@ export default function RosterPage() {
       {/* Feasible / Optimal Output */}
       {roster && roster.status !== "INFEASIBLE" && (
         <>
+          {/* [SC-208] & [SC-220] Repair Diff Summary Banner */}
+          {repairSummary && (
+            <section
+              style={{
+                backgroundColor: "#fffbeb",
+                border: "1px solid #fde68a",
+                borderRadius: "0.75rem",
+                padding: "1rem 1.25rem",
+                display: "flex",
+                flexWrap: "wrap",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: "0.75rem",
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700, color: "#92400e", fontSize: "0.9375rem" }}>
+                  Minimal-Disruption Auto-Repair Applied
+                </div>
+                <div style={{ fontSize: "0.8125rem", color: "#78350f", marginTop: "0.2rem" }}>
+                  Preserved <strong>{repairSummary.unchanged}</strong> existing shifts • Updated{" "}
+                  <strong>{repairSummary.changed}</strong> assignments • Removed{" "}
+                  <strong>{repairSummary.removed.length}</strong> absent shifts
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: "0.4rem", fontSize: "0.75rem", fontWeight: 700 }}>
+                <span style={{ backgroundColor: "#e2e8f0", color: "#334155", padding: "0.2rem 0.5rem", borderRadius: "999px" }}>
+                  UNCHANGED: {repairSummary.unchanged}
+                </span>
+                <span style={{ backgroundColor: "#fef3c7", color: "#92400e", padding: "0.2rem 0.5rem", borderRadius: "999px" }}>
+                  REASSIGNED/ADDED: {repairSummary.changed}
+                </span>
+              </div>
+            </section>
+          )}
+
           {/* Summary Bar */}
           <div
             style={{
@@ -372,11 +585,58 @@ export default function RosterPage() {
                 {roster.status}
               </span>
               <span style={{ fontSize: "0.875rem", fontWeight: 600 }}>
-                {roster.total_assignments} Shift Assignments • {staffRows.length} Active Staff Scheduled
+                {roster.total_assignments} Assignments • {staffRows.length} Active Staff
               </span>
+              {roster.fairness && (
+                <span
+                  style={{
+                    backgroundColor: "#e0e7ff",
+                    color: "#3730a3",
+                    padding: "0.2rem 0.65rem",
+                    borderRadius: "999px",
+                    fontSize: "0.75rem",
+                    fontWeight: 700,
+                  }}
+                >
+                  Fairness: {roster.fairness.overall_score}/100
+                </span>
+              )}
             </div>
 
             <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center" }}>
+              <button
+                type="button"
+                onClick={() => setRepairModalOpen(true)}
+                style={{
+                  padding: "0.375rem 0.75rem",
+                  borderRadius: "0.375rem",
+                  border: "none",
+                  backgroundColor: "#d97706",
+                  color: "#ffffff",
+                  fontSize: "0.8125rem",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Mark Absent &amp; Auto-Repair
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleRunAuditAndCost()}
+                style={{
+                  padding: "0.375rem 0.75rem",
+                  borderRadius: "0.375rem",
+                  border: "1px solid var(--color-border)",
+                  backgroundColor: "#f8fafc",
+                  fontSize: "0.8125rem",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Audit &amp; Cost Estimate
+              </button>
+
               <select
                 value={shiftFilter}
                 onChange={(e) => setShiftFilter(e.target.value)}
@@ -408,7 +668,7 @@ export default function RosterPage() {
                   cursor: "pointer",
                 }}
               >
-                {viewMode === "matrix" ? "Switch to List View" : "Switch to Matrix View"}
+                {viewMode === "matrix" ? "List View" : "Matrix View"}
               </button>
 
               <button
@@ -418,7 +678,7 @@ export default function RosterPage() {
                   padding: "0.375rem 0.75rem",
                   borderRadius: "0.375rem",
                   border: "none",
-                  backgroundColor: "var(--color-secondary)",
+                  backgroundColor: "#0f766e",
                   color: "#ffffff",
                   fontSize: "0.8125rem",
                   fontWeight: 600,
@@ -429,6 +689,64 @@ export default function RosterPage() {
               </button>
             </div>
           </div>
+
+          {/* Independent Compliance Audit & Payroll Cost Summary Cards */}
+          {(auditResult || costResult) && (
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+                gap: "1rem",
+              }}
+            >
+              {auditResult && (
+                <div
+                  style={{
+                    backgroundColor: "var(--color-bg-surface)",
+                    border: "1px solid var(--color-border)",
+                    borderRadius: "0.75rem",
+                    padding: "1rem 1.25rem",
+                  }}
+                >
+                  <div style={{ fontWeight: 700, fontSize: "0.9rem" }}>
+                    Independent Statutory Audit ({auditResult.rule_pack_version})
+                  </div>
+                  <div
+                    style={{
+                      marginTop: "0.4rem",
+                      fontSize: "0.8125rem",
+                      fontWeight: 600,
+                      color: auditResult.valid ? "#166534" : "#991b1b",
+                    }}
+                  >
+                    {auditResult.valid
+                      ? `PASSED (${auditResult.checked_assignments} assignments verified, 0 violations)`
+                      : `${auditResult.violation_count} violations detected`}
+                  </div>
+                </div>
+              )}
+
+              {costResult && (
+                <div
+                  style={{
+                    backgroundColor: "var(--color-bg-surface)",
+                    border: "1px solid var(--color-border)",
+                    borderRadius: "0.75rem",
+                    padding: "1rem 1.25rem",
+                  }}
+                >
+                  <div style={{ fontWeight: 700, fontSize: "0.9rem" }}>
+                    Payroll &amp; Overtime Estimate ({costResult.currency})
+                  </div>
+                  <div style={{ marginTop: "0.4rem", fontSize: "0.8125rem" }}>
+                    Regular: <strong>{costResult.total_regular_hours}h</strong> • Overtime (1.5x):{" "}
+                    <strong>{costResult.total_overtime_hours}h</strong> • Est. Total:{" "}
+                    <strong>LKR {costResult.grand_total_lkr.toLocaleString()}</strong>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Schedule Matrix or List Table */}
           <section
@@ -447,7 +765,7 @@ export default function RosterPage() {
                     {dateColumns.map((d) => {
                       const { weekday, dayLabel } = formatShortDay(d);
                       return (
-                        <th key={d} style={{ padding: "0.625rem 0.5rem", textAlign: "center", minWidth: "96px" }}>
+                        <th key={d} style={{ padding: "0.625rem 0.5rem", textAlign: "center", minWidth: "104px" }}>
                           <div style={{ fontWeight: 700 }}>{weekday}</div>
                           <div style={{ fontSize: "0.7rem", color: "var(--color-text-muted)" }}>{dayLabel}</div>
                         </th>
@@ -467,22 +785,40 @@ export default function RosterPage() {
                       </td>
                       {dateColumns.map((d) => {
                         const cell = row.byDate.get(d);
+                        const isChanged =
+                          cell?.diff_status === "REASSIGNED" || cell?.diff_status === "ADDED";
                         return (
                           <td key={d} style={{ padding: "0.5rem", textAlign: "center" }}>
                             {cell ? (
-                              <span
-                                style={{
-                                  display: "inline-block",
-                                  padding: "0.25rem 0.5rem",
-                                  borderRadius: "0.375rem",
-                                  fontWeight: 600,
-                                  fontSize: "0.75rem",
-                                  backgroundColor: cell.is_night ? "#e0e7ff" : "#ccfbf1",
-                                  color: cell.is_night ? "#3730a3" : "#115e59",
-                                }}
-                              >
-                                {cell.shift_name}
-                              </span>
+                              <div style={{ display: "inline-flex", flexDirection: "column", alignItems: "center", gap: "0.2rem" }}>
+                                <span
+                                  style={{
+                                    display: "inline-block",
+                                    padding: "0.25rem 0.5rem",
+                                    borderRadius: "0.375rem",
+                                    fontWeight: 600,
+                                    fontSize: "0.75rem",
+                                    backgroundColor: cell.is_night ? "#e0e7ff" : "#ccfbf1",
+                                    color: cell.is_night ? "#3730a3" : "#115e59",
+                                  }}
+                                >
+                                  {cell.shift_name}
+                                </span>
+                                {isChanged && (
+                                  <span
+                                    style={{
+                                      fontSize: "0.625rem",
+                                      fontWeight: 700,
+                                      padding: "0.1rem 0.35rem",
+                                      borderRadius: "999px",
+                                      backgroundColor: cell.diff_status === "ADDED" ? "#dcfce7" : "#fef3c7",
+                                      color: cell.diff_status === "ADDED" ? "#166534" : "#92400e",
+                                    }}
+                                  >
+                                    {cell.diff_status}
+                                  </span>
+                                )}
+                              </div>
                             ) : (
                               <span
                                 style={{
@@ -515,6 +851,7 @@ export default function RosterPage() {
                     <th style={{ padding: "0.625rem 1rem" }}>Code</th>
                     <th style={{ padding: "0.625rem 1rem" }}>Staff</th>
                     <th style={{ padding: "0.625rem 1rem" }}>Shift</th>
+                    <th style={{ padding: "0.625rem 1rem" }}>Diff Status</th>
                     <th style={{ padding: "0.625rem 1rem" }}>Duration</th>
                   </tr>
                 </thead>
@@ -528,6 +865,30 @@ export default function RosterPage() {
                       <td style={{ padding: "0.625rem 1rem" }}>{item.employee_code}</td>
                       <td style={{ padding: "0.625rem 1rem", fontWeight: 600 }}>{item.staff_name}</td>
                       <td style={{ padding: "0.625rem 1rem" }}>{item.shift_name}</td>
+                      <td style={{ padding: "0.625rem 1rem" }}>
+                        <span
+                          style={{
+                            fontSize: "0.7rem",
+                            fontWeight: 700,
+                            padding: "0.15rem 0.45rem",
+                            borderRadius: "999px",
+                            backgroundColor:
+                              item.diff_status === "REASSIGNED"
+                                ? "#fef3c7"
+                                : item.diff_status === "ADDED"
+                                  ? "#dcfce7"
+                                  : "#f1f5f9",
+                            color:
+                              item.diff_status === "REASSIGNED"
+                                ? "#92400e"
+                                : item.diff_status === "ADDED"
+                                  ? "#166534"
+                                  : "#475569",
+                          }}
+                        >
+                          {item.diff_status || "UNCHANGED"}
+                        </span>
+                      </td>
                       <td style={{ padding: "0.625rem 1rem" }}>{formatHours(item.net_minutes)}</td>
                     </tr>
                   ))}
@@ -536,6 +897,125 @@ export default function RosterPage() {
             )}
           </section>
         </>
+      )}
+
+      {/* [SC-208] Mark Absent & Auto-Repair Modal */}
+      {repairModalOpen && roster && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Mark Absent and Auto-Repair"
+          style={{
+            position: "fixed",
+            inset: 0,
+            backgroundColor: "rgba(15, 23, 42, 0.55)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "1rem",
+            zIndex: 50,
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: "#ffffff",
+              borderRadius: "0.75rem",
+              padding: "1.5rem",
+              width: "100%",
+              maxWidth: "440px",
+              boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.15)",
+            }}
+          >
+            <h2 style={{ fontSize: "1.125rem", fontWeight: 700 }}>
+              Mark Absent &amp; Auto-Repair Roster
+            </h2>
+            <p style={{ fontSize: "0.8125rem", color: "var(--color-text-muted)", marginTop: "0.3rem" }}>
+              Select an unavailable employee and date. CP-SAT will re-solve with minimal disruption to unaffected shifts.
+            </p>
+
+            <form
+              onSubmit={handleAutoRepair}
+              style={{ display: "flex", flexDirection: "column", gap: "0.875rem", marginTop: "1rem" }}
+            >
+              <div>
+                <label style={{ display: "block", fontSize: "0.75rem", fontWeight: 600, marginBottom: "0.25rem" }}>
+                  Absent Employee
+                </label>
+                <select
+                  value={absentStaffId}
+                  onChange={(e) => setAbsentStaffId(Number(e.target.value))}
+                  required
+                  style={{
+                    width: "100%",
+                    padding: "0.5rem",
+                    borderRadius: "0.375rem",
+                    border: "1px solid var(--color-border)",
+                  }}
+                >
+                  {scheduledStaffOptions.map((s) => (
+                    <option key={s.staff_id} value={s.staff_id}>
+                      {s.employee_code} — {s.staff_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label style={{ display: "block", fontSize: "0.75rem", fontWeight: 600, marginBottom: "0.25rem" }}>
+                  Absent Date (Leave blank for entire window)
+                </label>
+                <select
+                  value={absentDate}
+                  onChange={(e) => setAbsentDate(e.target.value)}
+                  style={{
+                    width: "100%",
+                    padding: "0.5rem",
+                    borderRadius: "0.375rem",
+                    border: "1px solid var(--color-border)",
+                  }}
+                >
+                  <option value="">All Dates in Horizon</option>
+                  {dateColumns.map((d) => (
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.5rem", marginTop: "0.5rem" }}>
+                <button
+                  type="button"
+                  onClick={() => setRepairModalOpen(false)}
+                  style={{
+                    padding: "0.5rem 0.875rem",
+                    borderRadius: "0.375rem",
+                    border: "1px solid var(--color-border)",
+                    backgroundColor: "#ffffff",
+                    cursor: "pointer",
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={repairing}
+                  style={{
+                    padding: "0.5rem 1rem",
+                    borderRadius: "0.375rem",
+                    border: "none",
+                    backgroundColor: "#d97706",
+                    color: "#ffffff",
+                    fontWeight: 600,
+                    cursor: repairing ? "wait" : "pointer",
+                  }}
+                >
+                  {repairing ? "Repairing..." : "Run Auto-Repair"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );
