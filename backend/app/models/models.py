@@ -1,5 +1,6 @@
 """SQLAlchemy ORM models and enums for ShiftCore."""
 
+from datetime import datetime, timezone
 import enum
 
 from sqlalchemy import (
@@ -7,6 +8,7 @@ from sqlalchemy import (
     CheckConstraint,
     Column,
     Date,
+    DateTime,
     Float,
     ForeignKey,
     Integer,
@@ -35,6 +37,12 @@ class LeaveStatus(str, enum.Enum):
     PENDING = "pending"
     APPROVED = "approved"
     REJECTED = "rejected"
+
+
+class RosterStatus(str, enum.Enum):
+    DRAFT = "draft"
+    PUBLISHED = "published"
+    ARCHIVED = "archived"
 
 
 class Site(Base):
@@ -184,3 +192,81 @@ class SkillRequirement(Base):
     required_count = Column(Integer, default=1, nullable=False)
 
     coverage_requirement = relationship("CoverageRequirement", back_populates="skill_requirements")
+
+
+class Roster(Base):
+    __tablename__ = "rosters"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(150), nullable=False)
+    site_id = Column(Integer, ForeignKey("sites.id"), nullable=True)
+    start_date = Column(Date, index=True, nullable=False)
+    num_days = Column(Integer, default=7, nullable=False)
+    regime = Column(String(50), default="shop_and_office", nullable=False)
+    rule_pack_version = Column(String(50), default="SL-2026-v1", nullable=False)
+    status = Column(String(32), default=RosterStatus.DRAFT.value, nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    versions = relationship(
+        "RosterVersion",
+        back_populates="roster",
+        cascade="all, delete-orphan",
+        order_by="RosterVersion.version_number.desc()",
+    )
+
+
+class RosterVersion(Base):
+    __tablename__ = "roster_versions"
+    __table_args__ = (
+        UniqueConstraint("roster_id", "version_number", name="uq_roster_version_number"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    roster_id = Column(Integer, ForeignKey("rosters.id", ondelete="CASCADE"), index=True, nullable=False)
+    version_number = Column(Integer, default=1, nullable=False)
+    solver_status = Column(String(32), default="OPTIMAL", nullable=False)
+    fairness_score = Column(Float, nullable=True)
+    notes = Column(String(255), nullable=True)
+    is_published = Column(Boolean, default=False, nullable=False)
+    published_by = Column(String(150), nullable=True)
+    published_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
+
+    roster = relationship("Roster", back_populates="versions")
+    assignments = relationship(
+        "RosterAssignment",
+        back_populates="roster_version",
+        cascade="all, delete-orphan",
+    )
+
+
+class RosterAssignment(Base):
+    __tablename__ = "roster_assignments"
+    __table_args__ = (
+        UniqueConstraint(
+            "roster_version_id",
+            "work_date",
+            "shift_type_id",
+            "staff_id",
+            name="uq_version_date_shift_staff",
+        ),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    roster_version_id = Column(
+        Integer,
+        ForeignKey("roster_versions.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    work_date = Column(Date, index=True, nullable=False)
+    shift_type_id = Column(Integer, ForeignKey("shift_types.id"), nullable=False)
+    staff_id = Column(Integer, ForeignKey("staff.id"), nullable=False)
+    net_minutes = Column(Integer, default=480, nullable=False)
+    is_night = Column(Boolean, default=False, nullable=False)
+    is_locked = Column(Boolean, default=False, nullable=False)
+    diff_status = Column(String(32), default="UNCHANGED", nullable=False)
+
+    roster_version = relationship("RosterVersion", back_populates="assignments")
+    shift_type = relationship("ShiftType")
+    staff = relationship("Staff")
