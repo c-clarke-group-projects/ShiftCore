@@ -6,6 +6,7 @@ from io import BytesIO
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import getSampleStyleSheet
@@ -101,9 +102,8 @@ def export_roster_version_xlsx(roster: Roster, version: RosterVersion) -> bytes:
             else:
                 cell.alignment = Alignment(horizontal="left", vertical="center")
 
-    for col in ws.columns:
-        col_letter = col[0].column_letter
-        ws.column_dimensions[col_letter].width = 16
+    for col_idx in range(1, last_col + 1):
+        ws.column_dimensions[get_column_letter(col_idx)].width = 16
     ws.column_dimensions["A"].width = 13
     ws.column_dimensions["B"].width = 24
 
