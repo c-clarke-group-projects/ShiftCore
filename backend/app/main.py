@@ -1,6 +1,7 @@
-from fastapi import FastAPI
+﻿from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.analytics import router as analytics_router
 from app.api.compliance import router as compliance_router
 from app.api.leaves import router as leaves_router
 from app.api.roster import router as roster_router
@@ -30,6 +31,7 @@ app.include_router(roster_router)
 app.include_router(roster_versions_router)
 app.include_router(leaves_router)
 app.include_router(templates_router)
+app.include_router(analytics_router)
 
 
 @app.get("/health")

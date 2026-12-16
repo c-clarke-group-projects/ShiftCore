@@ -1,4 +1,4 @@
-import { type ReactNode } from "react";
+﻿import { type ReactNode } from "react";
 import { NavLink, Navigate, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 
@@ -9,6 +9,7 @@ const NAV_ITEMS = [
   { to: "/shifts", label: "Shifts & Coverage" },
   { to: "/leaves", label: "Leave & Unavailability" },
   { to: "/roster", label: "Roster Planner" },
+  { to: "/analytics", label: "Fairness & Cost Analytics" },
 ];
 
 export default function AppShell({ children }: { children: ReactNode }) {
