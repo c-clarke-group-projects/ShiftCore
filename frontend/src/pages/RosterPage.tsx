@@ -1,5 +1,6 @@
-import { type FormEvent, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useState } from "react";
 import apiClient from "../api/client";
+import { useAuth } from "../context/AuthContext";
 
 type StatutoryRegime = "shop_and_office" | "factories_ordinance";
 
@@ -67,6 +68,24 @@ interface CostEstimateResponse {
   grand_total_lkr: number;
 }
 
+interface RosterVersionSummary {
+  id: number;
+  roster_id: number;
+  roster_name: string;
+  start_date: string;
+  num_days: number;
+  regime: string;
+  version_number: number;
+  solver_status: string;
+  fairness_score: number | null;
+  notes: string | null;
+  is_published: boolean;
+  published_by: string | null;
+  published_at: string | null;
+  assignment_count: number;
+  created_at: string;
+}
+
 function getNextMondayISO(): string {
   const today = new Date();
   const day = today.getDay();
@@ -102,6 +121,7 @@ function formatHours(minutes: number): string {
 }
 
 export default function RosterPage() {
+  const { user } = useAuth();
   const [startDate, setStartDate] = useState<string>(getNextMondayISO);
   const [numDays, setNumDays] = useState<number>(7);
   const [regime, setRegime] = useState<StatutoryRegime>("shop_and_office");
@@ -110,7 +130,14 @@ export default function RosterPage() {
 
   const [generating, setGenerating] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [roster, setRoster] = useState<RosterGenerateResponse | null>(null);
+
+  // [SC-209] Version history, Publish workflow & Styled Excel/PDF export
+  const [versions, setVersions] = useState<RosterVersionSummary[]>([]);
+  const [activeRosterId, setActiveRosterId] = useState<number | null>(null);
+  const [activeVersionId, setActiveVersionId] = useState<number | null>(null);
+  const [savingVersion, setSavingVersion] = useState(false);
 
   // [SC-208] Mark Absent & Auto-Repair Modal + Diff Summary
   const [repairModalOpen, setRepairModalOpen] = useState(false);
@@ -127,13 +154,29 @@ export default function RosterPage() {
   const [auditResult, setAuditResult] = useState<IndependentValidationResponse | null>(null);
   const [costResult, setCostResult] = useState<CostEstimateResponse | null>(null);
 
+  const refreshVersions = async () => {
+    try {
+      const res = await apiClient.get<RosterVersionSummary[]>("/rosters/versions");
+      setVersions(res.data);
+    } catch {
+      // Ignore if backend has not been initialized yet
+    }
+  };
+
+  useEffect(() => {
+    void refreshVersions();
+  }, []);
+
   const handleGenerate = async (e: FormEvent) => {
     e.preventDefault();
     setGenerating(true);
     setError("");
+    setNotice("");
     setRepairSummary(null);
     setAuditResult(null);
     setCostResult(null);
+    setActiveRosterId(null);
+    setActiveVersionId(null);
 
     try {
       const res = await apiClient.post<RosterGenerateResponse>("/rosters/generate", {
@@ -158,6 +201,78 @@ export default function RosterPage() {
       );
     } finally {
       setGenerating(false);
+    }
+  };
+
+  const handleSaveVersion = async () => {
+    if (!roster || roster.assignments.length === 0) return;
+    setSavingVersion(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await apiClient.post<RosterVersionSummary>("/rosters/versions", {
+        roster_id: activeRosterId,
+        name: `Roster ${startDate} (${regime === "factories_ordinance" ? "Factories" : "Shop & Office"})`,
+        start_date: startDate,
+        num_days: Number(numDays),
+        regime,
+        rule_pack_version: roster.rule_pack_version,
+        solver_status: roster.status,
+        fairness_score: roster.fairness?.overall_score ?? null,
+        notes: repairSummary ? "Auto-repaired version" : "Generated schedule snapshot",
+        assignments: roster.assignments.map((a) => ({
+          date: a.date,
+          shift_type_id: a.shift_type_id,
+          staff_id: a.staff_id,
+          net_minutes: a.net_minutes,
+          is_night: a.is_night,
+          is_locked: Boolean(a.is_locked),
+          diff_status: a.diff_status || "UNCHANGED",
+        })),
+      });
+      setActiveRosterId(res.data.roster_id);
+      setActiveVersionId(res.data.id);
+      setNotice(`Saved draft Roster Version v${res.data.version_number} (ID #${res.data.id}).`);
+      await refreshVersions();
+    } catch {
+      setError("Could not save roster version snapshot.");
+    } finally {
+      setSavingVersion(false);
+    }
+  };
+
+  const handlePublishVersion = async (versionId: number) => {
+    setError("");
+    setNotice("");
+    try {
+      const res = await apiClient.post<RosterVersionSummary>(
+        `/rosters/versions/${versionId}/publish`,
+        {
+          published_by: user?.full_name || "Supervisor",
+          notes: "Published for operational shift dispatch",
+        }
+      );
+      setActiveVersionId(res.data.id);
+      setNotice(`Version v${res.data.version_number} published by ${res.data.published_by}.`);
+      await refreshVersions();
+    } catch {
+      setError(`Failed to publish version #${versionId}.`);
+    }
+  };
+
+  const handleDownloadExport = async (versionId: number, format: "xlsx" | "pdf") => {
+    try {
+      const res = await apiClient.get(`/rosters/versions/${versionId}/export/${format}`, {
+        responseType: "blob",
+      });
+      const url = URL.createObjectURL(res.data as Blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `shiftcore-roster-v${versionId}-${startDate}.${format}`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      setError(`Failed to download ${format.toUpperCase()} export.`);
     }
   };
 
@@ -380,7 +495,7 @@ export default function RosterPage() {
               CP-SAT Statutory Roster Generator
             </h1>
             <p style={{ fontSize: "0.8125rem", color: "var(--color-text-muted)", marginTop: "0.2rem" }}>
-              Enforces Sri Lankan 11h rest (SL-HC-06), weekly rest days (SL-HC-04), approved leaves, and minimal-disruption repair.
+              Enforces Sri Lankan 11h rest (SL-HC-06), weekly rest days (SL-HC-04), approved leaves, and versioned publishing.
             </p>
           </div>
           <span
@@ -496,6 +611,21 @@ export default function RosterPage() {
         </div>
       )}
 
+      {notice && (
+        <div
+          style={{
+            padding: "0.875rem 1rem",
+            borderRadius: "0.5rem",
+            backgroundColor: "#dcfce7",
+            color: "#166534",
+            fontSize: "0.875rem",
+            fontWeight: 600,
+          }}
+        >
+          {notice}
+        </div>
+      )}
+
       {/* Infeasible Diagnostics Banner */}
       {roster && roster.status === "INFEASIBLE" && (
         <section
@@ -557,7 +687,7 @@ export default function RosterPage() {
             </section>
           )}
 
-          {/* Summary Bar */}
+          {/* Summary & Action Toolbar */}
           <div
             style={{
               display: "flex",
@@ -606,6 +736,75 @@ export default function RosterPage() {
             <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem", alignItems: "center" }}>
               <button
                 type="button"
+                disabled={savingVersion}
+                onClick={() => void handleSaveVersion()}
+                style={{
+                  padding: "0.375rem 0.75rem",
+                  borderRadius: "0.375rem",
+                  border: "none",
+                  backgroundColor: "#2563eb",
+                  color: "#ffffff",
+                  fontSize: "0.8125rem",
+                  fontWeight: 600,
+                  cursor: savingVersion ? "wait" : "pointer",
+                }}
+              >
+                {savingVersion ? "Saving..." : "Save Version"}
+              </button>
+
+              {activeVersionId !== null && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handlePublishVersion(activeVersionId)}
+                    style={{
+                      padding: "0.375rem 0.75rem",
+                      borderRadius: "0.375rem",
+                      border: "none",
+                      backgroundColor: "#16a34a",
+                      color: "#ffffff",
+                      fontSize: "0.8125rem",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Publish
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadExport(activeVersionId, "xlsx")}
+                    style={{
+                      padding: "0.375rem 0.75rem",
+                      borderRadius: "0.375rem",
+                      border: "1px solid var(--color-border)",
+                      backgroundColor: "#f8fafc",
+                      fontSize: "0.8125rem",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Excel (.xlsx)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadExport(activeVersionId, "pdf")}
+                    style={{
+                      padding: "0.375rem 0.75rem",
+                      borderRadius: "0.375rem",
+                      border: "1px solid var(--color-border)",
+                      backgroundColor: "#f8fafc",
+                      fontSize: "0.8125rem",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    PDF (.pdf)
+                  </button>
+                </>
+              )}
+
+              <button
+                type="button"
                 onClick={() => setRepairModalOpen(true)}
                 style={{
                   padding: "0.375rem 0.75rem",
@@ -634,7 +833,7 @@ export default function RosterPage() {
                   cursor: "pointer",
                 }}
               >
-                Audit &amp; Cost Estimate
+                Audit &amp; Cost
               </button>
 
               <select
@@ -685,7 +884,7 @@ export default function RosterPage() {
                   cursor: "pointer",
                 }}
               >
-                Export CSV
+                CSV
               </button>
             </div>
           </div>
@@ -897,6 +1096,111 @@ export default function RosterPage() {
             )}
           </section>
         </>
+      )}
+
+      {/* [SC-209] Persisted Roster Version History & Export Table */}
+      {versions.length > 0 && (
+        <section
+          style={{
+            backgroundColor: "var(--color-bg-surface)",
+            border: "1px solid var(--color-border)",
+            borderRadius: "0.75rem",
+            padding: "1.25rem",
+            overflowX: "auto",
+          }}
+        >
+          <h2 style={{ fontSize: "1.0625rem", fontWeight: 700, marginBottom: "0.75rem" }}>
+            Saved Roster Version History &amp; Exports
+          </h2>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.8125rem" }}>
+            <thead>
+              <tr style={{ backgroundColor: "#f1f5f9", textAlign: "left" }}>
+                <th style={{ padding: "0.6rem 0.75rem" }}>Version</th>
+                <th style={{ padding: "0.6rem 0.75rem" }}>Roster</th>
+                <th style={{ padding: "0.6rem 0.75rem" }}>Start Date</th>
+                <th style={{ padding: "0.6rem 0.75rem" }}>Status</th>
+                <th style={{ padding: "0.6rem 0.75rem" }}>Assignments</th>
+                <th style={{ padding: "0.6rem 0.75rem", textAlign: "right" }}>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {versions.map((v) => (
+                <tr key={v.id} style={{ borderTop: "1px solid var(--color-border)" }}>
+                  <td style={{ padding: "0.6rem 0.75rem", fontWeight: 700 }}>v{v.version_number}</td>
+                  <td style={{ padding: "0.6rem 0.75rem" }}>{v.roster_name}</td>
+                  <td style={{ padding: "0.6rem 0.75rem", fontFamily: "monospace" }}>{v.start_date}</td>
+                  <td style={{ padding: "0.6rem 0.75rem" }}>
+                    <span
+                      style={{
+                        fontSize: "0.7rem",
+                        fontWeight: 700,
+                        padding: "0.15rem 0.5rem",
+                        borderRadius: "999px",
+                        backgroundColor: v.is_published ? "#dcfce7" : "#fef3c7",
+                        color: v.is_published ? "#166534" : "#92400e",
+                      }}
+                    >
+                      {v.is_published ? `PUBLISHED (${v.published_by || "Supervisor"})` : "DRAFT"}
+                    </span>
+                  </td>
+                  <td style={{ padding: "0.6rem 0.75rem" }}>{v.assignment_count}</td>
+                  <td style={{ padding: "0.6rem 0.75rem", textAlign: "right" }}>
+                    <div style={{ display: "inline-flex", gap: "0.4rem" }}>
+                      {!v.is_published && (
+                        <button
+                          type="button"
+                          onClick={() => void handlePublishVersion(v.id)}
+                          style={{
+                            padding: "0.25rem 0.55rem",
+                            borderRadius: "0.375rem",
+                            border: "none",
+                            backgroundColor: "#16a34a",
+                            color: "#ffffff",
+                            fontSize: "0.75rem",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          Publish
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadExport(v.id, "xlsx")}
+                        style={{
+                          padding: "0.25rem 0.55rem",
+                          borderRadius: "0.375rem",
+                          border: "1px solid var(--color-border)",
+                          backgroundColor: "#ffffff",
+                          fontSize: "0.75rem",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        Excel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDownloadExport(v.id, "pdf")}
+                        style={{
+                          padding: "0.25rem 0.55rem",
+                          borderRadius: "0.375rem",
+                          border: "1px solid var(--color-border)",
+                          backgroundColor: "#ffffff",
+                          fontSize: "0.75rem",
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        PDF
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
       )}
 
       {/* [SC-208] Mark Absent & Auto-Repair Modal */}
