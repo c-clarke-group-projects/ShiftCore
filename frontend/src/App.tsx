@@ -1,6 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import AppShell from "./components/AppShell";
 import { AuthProvider } from "./context/AuthContext";
+import LeaveManagementPage from "./pages/LeaveManagementPage";
 import LoginPage from "./pages/LoginPage";
 import RosterPage from "./pages/RosterPage";
 import ShiftCoveragePage from "./pages/ShiftCoveragePage";
@@ -19,7 +20,7 @@ function DashboardPage() {
     >
       <h1 style={{ fontSize: "1.375rem", fontWeight: 600 }}>ShiftCore Operations Overview</h1>
       <p style={{ color: "var(--color-text-muted)", marginTop: "0.5rem" }}>
-        Use the sidebar to configure workplace templates, manage staff skills/contracts, define shift coverage requirements, and generate compliant rosters.
+        Use the navigation menu to configure workplace templates, manage staff skills/contracts, approve leave &amp; unavailability requests, and generate or auto-repair compliant rosters.
       </p>
     </div>
   );
@@ -60,6 +61,14 @@ export default function App() {
             element={
               <AppShell>
                 <ShiftCoveragePage />
+              </AppShell>
+            }
+          />
+          <Route
+            path="/leaves"
+            element={
+              <AppShell>
+                <LeaveManagementPage />
               </AppShell>
             }
           />
