@@ -12,7 +12,6 @@ from app.models import (
     LeaveRequest,
     LeaveStatus,
     Roster,
-    RosterVersion,
     ShiftType,
     Skill,
     SkillRequirement,
@@ -83,10 +82,12 @@ def test_sprint3_full_lifecycle_diagnostics_lock_analytics_and_repair() -> None:
             )
             db.add_all([day_shift, night_shift])
             db.flush()
-            created_shifts.extend([day_shift.id, night_shift.id])
+            day_shift_id = day_shift.id
+            night_shift_id = night_shift.id
+            created_shifts.extend([day_shift_id, night_shift_id])
 
-            cov_day = CoverageRequirement(shift_type_id=day_shift.id, required_staff=1)
-            cov_night = CoverageRequirement(shift_type_id=night_shift.id, required_staff=1)
+            cov_day = CoverageRequirement(shift_type_id=day_shift_id, required_staff=1)
+            cov_night = CoverageRequirement(shift_type_id=night_shift_id, required_staff=1)
             db.add_all([cov_day, cov_night])
             db.flush()
             db.add(
@@ -97,7 +98,7 @@ def test_sprint3_full_lifecycle_diagnostics_lock_analytics_and_repair() -> None:
                 )
             )
 
-            staff_pool: list[Staff] = []
+            staff_ids: list[int] = []
             for idx in range(1, 5):
                 emp = Staff(
                     employee_code=f"S3-EMP-{idx:02d}",
@@ -109,15 +110,16 @@ def test_sprint3_full_lifecycle_diagnostics_lock_analytics_and_repair() -> None:
                 )
                 db.add(emp)
                 db.flush()
-                created_staff.append(emp.id)
-                staff_pool.append(emp)
+                emp_id = emp.id
+                created_staff.append(emp_id)
+                staff_ids.append(emp_id)
                 if idx <= 2:
-                    db.add(StaffSkill(staff_id=emp.id, skill_id=skill.id))
+                    db.add(StaffSkill(staff_id=emp_id, skill_id=skill.id))
 
-            # Approved leave for Worker 1 on 2026-12-22
+            worker1_id = staff_ids[0]
             db.add(
                 LeaveRequest(
-                    staff_id=staff_pool[0].id,
+                    staff_id=worker1_id,
                     leave_type="ANNUAL",
                     start_date=date(2026, 12, 22),
                     end_date=date(2026, 12, 22),
@@ -137,8 +139,8 @@ def test_sprint3_full_lifecycle_diagnostics_lock_analytics_and_repair() -> None:
                 "locked_assignments": [
                     {
                         "date": "2026-12-22",
-                        "shift_type_id": day_shift.id,
-                        "staff_id": staff_pool[0].id,
+                        "shift_type_id": day_shift_id,
+                        "staff_id": worker1_id,
                     }
                 ],
             },
@@ -163,7 +165,7 @@ def test_sprint3_full_lifecycle_diagnostics_lock_analytics_and_repair() -> None:
         assignments = gen_body["assignments"]
         assert len(assignments) >= 14
         assert not any(
-            a["staff_id"] == staff_pool[0].id and a["date"] == "2026-12-22"
+            a["staff_id"] == worker1_id and a["date"] == "2026-12-22"
             for a in assignments
         )
 
@@ -193,12 +195,13 @@ def test_sprint3_full_lifecycle_diagnostics_lock_analytics_and_repair() -> None:
 
         # 4. Save & publish roster version, then verify [SC-305] Analytics Dashboard API
         save_resp = client.post(
-            "/api/roster-versions/save",
+            "/api/rosters/versions",
             json={
                 "name": "Sprint 3 Regression Roster",
                 "start_date": "2026-12-21",
                 "num_days": 7,
                 "regime": "shop_and_office",
+                "solver_status": gen_body["status"],
                 "notes": "Automated Sprint 3 regression test",
                 "assignments": locked_assignments,
             },
@@ -207,7 +210,10 @@ def test_sprint3_full_lifecycle_diagnostics_lock_analytics_and_repair() -> None:
         saved_ver = save_resp.json()
         created_rosters.append(saved_ver["roster_id"])
 
-        pub_resp = client.post(f"/api/roster-versions/{saved_ver['id']}/publish")
+        pub_resp = client.post(
+            f"/api/rosters/versions/{saved_ver['id']}/publish",
+            json={"published_by": "Isiwara Kumarage"},
+        )
         assert pub_resp.status_code == 200
         assert pub_resp.json()["is_published"] is True
 
