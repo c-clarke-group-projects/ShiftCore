@@ -54,6 +54,18 @@ class FairnessMetrics(BaseModel):
     preference_match_rate: float
 
 
+class DiagnosticItem(BaseModel):
+    """[SC-302] Structured root-cause diagnostic item with actionable fix suggestion."""
+
+    rule_code: str
+    severity: Literal["ERROR", "WARNING"] = "ERROR"
+    affected_date: str | None = None
+    shift_name: str | None = None
+    deficit_count: int = 0
+    summary: str
+    suggested_action: str
+
+
 class RosterGenerateRequest(BaseModel):
     start_date: DateType
     num_days: int = Field(default=7, ge=1, le=31)
@@ -85,6 +97,7 @@ class RosterGenerateResponse(BaseModel):
     assignments: list[AssignmentItem]
     fairness: FairnessMetrics | None = None
     diagnostics: list[str]
+    structured_diagnostics: list[DiagnosticItem] = Field(default_factory=list)
 
 
 class RosterJobStatusResponse(BaseModel):
@@ -153,6 +166,7 @@ class RosterRepairResponse(BaseModel):
     removed_assignments: list[AssignmentItem]
     assignments: list[AssignmentItem]
     diagnostics: list[str]
+    structured_diagnostics: list[DiagnosticItem] = Field(default_factory=list)
 
 
 def _net_shift_minutes(shift: ShiftType) -> int:
@@ -196,6 +210,189 @@ def _approved_leave_blocks(
                 blocked.add((lv.staff_id, day_index_map[cur]))
             cur += timedelta(days=1)
     return blocked
+
+
+def _analyze_infeasibility_root_causes(
+    staff_list: list[Staff],
+    shift_types: list[ShiftType],
+    days: list[DateType],
+    rules: dict,
+    blocked_staff_days: set[tuple[int, int]],
+    shift_net_map: dict[int, int],
+) -> tuple[list[str], list[DiagnosticItem]]:
+    """[SC-302] Pinpoint exact skill deficits, daily headcount shortages, rest bottlenecks, and capacity gaps."""
+    findings: list[DiagnosticItem] = []
+
+    daily_required_headcount = sum(
+        st.coverage_requirement.required_staff
+        for st in shift_types
+        if st.coverage_requirement is not None
+    )
+    daily_required_minutes = sum(
+        (st.coverage_requirement.required_staff * shift_net_map[st.id])
+        for st in shift_types
+        if st.coverage_requirement is not None
+    )
+
+    for d_idx, current_day in enumerate(days):
+        d_str = current_day.isoformat()
+        available_staff = [emp for emp in staff_list if (emp.id, d_idx) not in blocked_staff_days]
+
+        if len(available_staff) < daily_required_headcount:
+            deficit = daily_required_headcount - len(available_staff)
+            findings.append(
+                DiagnosticItem(
+                    rule_code="SL-COV-01",
+                    severity="ERROR",
+                    affected_date=d_str,
+                    shift_name="All Shifts",
+                    deficit_count=deficit,
+                    summary=(
+                        f"Headcount shortage on {d_str}: {len(available_staff)} available staff vs. "
+                        f"{daily_required_headcount} required across shifts (deficit: {deficit})."
+                    ),
+                    suggested_action=(
+                        f"Reduce shift headcount by {deficit} on {d_str} or activate {deficit} additional staff."
+                    ),
+                )
+            )
+
+        for st in shift_types:
+            cov = st.coverage_requirement
+            if cov is None:
+                continue
+            for req_skill in cov.skill_requirements:
+                target = req_skill.skill_name.strip().lower()
+                qualified_avail = [
+                    emp
+                    for emp in available_staff
+                    if any(ss.skill and ss.skill.name.strip().lower() == target for ss in emp.skills)
+                ]
+                if len(qualified_avail) < req_skill.required_count:
+                    deficit = req_skill.required_count - len(qualified_avail)
+                    findings.append(
+                        DiagnosticItem(
+                            rule_code="SL-SKILL-01",
+                            severity="ERROR",
+                            affected_date=d_str,
+                            shift_name=st.name,
+                            deficit_count=deficit,
+                            summary=(
+                                f"Skill shortage on {d_str} for '{st.name}': requires {req_skill.required_count} "
+                                f"'{req_skill.skill_name}' staff, only {len(qualified_avail)} available."
+                            ),
+                            suggested_action=(
+                                f"Assign '{req_skill.skill_name}' skill to {deficit} available employee(s) or lower quota on {st.name}."
+                            ),
+                        )
+                    )
+
+    max_week_total = rules["max_weekly_regular_minutes"] + rules["max_weekly_overtime_minutes"]
+    for week_start in range(0, len(days), 7):
+        week_indices = list(range(week_start, min(week_start + 7, len(days))))
+        week_label = days[week_start].isoformat()
+        week_required_slots = daily_required_headcount * len(week_indices)
+        max_avail_slots = sum(
+            min(
+                6 if len(week_indices) == 7 else len(week_indices),
+                sum(1 for d_idx in week_indices if (emp.id, d_idx) not in blocked_staff_days),
+            )
+            for emp in staff_list
+        )
+        if max_avail_slots < week_required_slots:
+            deficit = week_required_slots - max_avail_slots
+            findings.append(
+                DiagnosticItem(
+                    rule_code="SL-HC-04",
+                    severity="ERROR",
+                    affected_date=week_label,
+                    shift_name="Weekly Pool",
+                    deficit_count=deficit,
+                    summary=(
+                        f"Weekly rest capacity shortfall in week of {week_label}: {week_required_slots} shift-slots needed "
+                        f"but max {max_avail_slots} available after mandatory 1 weekly rest day (SL-HC-04)."
+                    ),
+                    suggested_action="Add relief staff or reduce daily coverage requirements.",
+                )
+            )
+
+        week_required_mins = daily_required_minutes * len(week_indices)
+        total_staff_cap_mins = sum(
+            min(
+                max_week_total,
+                (emp.contract.max_weekly_hours * 60 + rules["max_weekly_overtime_minutes"])
+                if emp.contract
+                else max_week_total,
+            )
+            for emp in staff_list
+        )
+        if total_staff_cap_mins < week_required_mins:
+            deficit_hrs = round((week_required_mins - total_staff_cap_mins) / 60.0, 1)
+            findings.append(
+                DiagnosticItem(
+                    rule_code="SL-HC-02",
+                    severity="ERROR",
+                    affected_date=week_label,
+                    shift_name="Weekly Hours",
+                    deficit_count=max(1, int(deficit_hrs)),
+                    summary=(
+                        f"Weekly hours capacity deficit in week of {week_label}: {week_required_mins / 60:.1f}h required "
+                        f"vs. {total_staff_cap_mins / 60:.1f}h statutory max ({rules['rule_pack_version']})."
+                    ),
+                    suggested_action=f"Increase staffing capacity by ~{deficit_hrs}h/week or switch regime if eligible.",
+                )
+            )
+
+    min_rest = rules["min_rest_between_shifts_minutes"]
+    has_tight_transition = any(
+        _shifts_violate_rest(prev_st, next_st, min_rest)
+        for prev_st in shift_types
+        for next_st in shift_types
+    )
+    if not findings and has_tight_transition:
+        findings.append(
+            DiagnosticItem(
+                rule_code="SL-HC-06",
+                severity="ERROR",
+                affected_date=days[0].isoformat() if days else None,
+                shift_name="Shift Handover",
+                deficit_count=1,
+                summary=(
+                    f"11-hour minimum rest conflict ({min_rest // 60}h required under SL-HC-06) prevents rotating the "
+                    f"available {len(staff_list)} staff across consecutive late/night-to-morning shifts."
+                ),
+                suggested_action="Add at least 1 rotation relief employee or widen the gap between night end and morning start.",
+            )
+        )
+
+    if not findings:
+        findings.append(
+            DiagnosticItem(
+                rule_code="SL-SOLVER-01",
+                severity="ERROR",
+                affected_date=days[0].isoformat() if days else None,
+                shift_name=None,
+                deficit_count=1,
+                summary=f"Combined statutory constraints under {rules['rule_pack_version']} could not be satisfied simultaneously.",
+                suggested_action="Review locked assignments, approved leaves, and shift coverage quotas.",
+            )
+        )
+
+    unique_findings: list[DiagnosticItem] = []
+    seen_keys: set[tuple[str, str | None, str | None]] = set()
+    for item in findings:
+        key = (item.rule_code, item.affected_date, item.shift_name)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            unique_findings.append(item)
+        if len(unique_findings) >= 8:
+            break
+
+    plain_messages = [
+        f"[{item.rule_code}] {item.summary} -> Suggestion: {item.suggested_action}"
+        for item in unique_findings
+    ]
+    return plain_messages, unique_findings
 
 
 def _compute_fairness_metrics(
@@ -413,6 +610,18 @@ def _solve_roster_sync(payload: RosterGenerateRequest, session: Session) -> Rost
             )
         d_idx = day_index_map[lock.date]
         if (lock.staff_id, d_idx) in leave_blocks:
+            conflict_item = DiagnosticItem(
+                rule_code="SL-LOCK-01",
+                severity="ERROR",
+                affected_date=lock.date.isoformat(),
+                shift_name=next((s.name for s in shift_types if s.id == lock.shift_type_id), None),
+                deficit_count=1,
+                summary=(
+                    f"Conflict: staff_id={lock.staff_id} has approved leave on {lock.date.isoformat()} "
+                    "and cannot be locked to a shift."
+                ),
+                suggested_action="Unlock the shift or cancel/adjust the approved leave request.",
+            )
             return RosterGenerateResponse(
                 status="INFEASIBLE",
                 rule_pack_version=rules["rule_pack_version"],
@@ -420,9 +629,8 @@ def _solve_roster_sync(payload: RosterGenerateRequest, session: Session) -> Rost
                 total_assignments=0,
                 assignments=[],
                 fairness=None,
-                diagnostics=[
-                    f"Conflict: staff_id={lock.staff_id} has approved leave on {lock.date.isoformat()} and cannot be locked to a shift.",
-                ],
+                diagnostics=[conflict_item.summary],
+                structured_diagnostics=[conflict_item],
             )
         locked_keys.add((lock.staff_id, d_idx, lock.shift_type_id))
 
@@ -542,6 +750,14 @@ def _solve_roster_sync(payload: RosterGenerateRequest, session: Session) -> Rost
     solve_status = solver.Solve(model)
 
     if solve_status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        plain_diag, structured_diag = _analyze_infeasibility_root_causes(
+            staff_list=staff_list,
+            shift_types=shift_types,
+            days=days,
+            rules=rules,
+            blocked_staff_days=leave_blocks,
+            shift_net_map=shift_net_map,
+        )
         return RosterGenerateResponse(
             status="INFEASIBLE",
             rule_pack_version=rules["rule_pack_version"],
@@ -549,10 +765,8 @@ def _solve_roster_sync(payload: RosterGenerateRequest, session: Session) -> Rost
             total_assignments=0,
             assignments=[],
             fairness=None,
-            diagnostics=[
-                f"No feasible roster found under {rules['rule_pack_version']} ({payload.regime}).",
-                "Check that active staff count, approved leaves, locked assignments, and skill quotas satisfy daily shift coverage alongside 11h rest and 1 weekly rest day.",
-            ],
+            diagnostics=plain_diag,
+            structured_diagnostics=structured_diag,
         )
 
     assignments: list[AssignmentItem] = []
@@ -585,6 +799,7 @@ def _solve_roster_sync(payload: RosterGenerateRequest, session: Session) -> Rost
         assignments=assignments,
         fairness=fairness_metrics,
         diagnostics=[],
+        structured_diagnostics=[],
     )
 
 
@@ -869,6 +1084,17 @@ def repair_roster_minimal_disruption(
 
     for staff_id, d_idx, _ in locked_keys:
         if (staff_id, d_idx) in blocked_staff_days:
+            conflict_item = DiagnosticItem(
+                rule_code="SL-LOCK-01",
+                severity="ERROR",
+                affected_date=days[d_idx].isoformat(),
+                shift_name=None,
+                deficit_count=1,
+                summary=(
+                    f"Conflict: staff_id={staff_id} is both locked and marked absent/on leave on {days[d_idx].isoformat()}."
+                ),
+                suggested_action="Unlock the assignment or clear the absence before running minimal-disruption repair.",
+            )
             return RosterRepairResponse(
                 status="INFEASIBLE",
                 rule_pack_version=rules["rule_pack_version"],
@@ -878,10 +1104,8 @@ def repair_roster_minimal_disruption(
                 changed_count=0,
                 removed_assignments=[],
                 assignments=[],
-                diagnostics=[
-                    f"Conflict: staff_id={staff_id} is both locked and marked absent/on leave on {days[d_idx].isoformat()}.",
-                    "Unlock the assignment or clear the absence before running minimal-disruption repair.",
-                ],
+                diagnostics=[conflict_item.summary, conflict_item.suggested_action],
+                structured_diagnostics=[conflict_item],
             )
 
     model = cp_model.CpModel()
@@ -923,6 +1147,14 @@ def repair_roster_minimal_disruption(
     solve_status = solver.Solve(model)
 
     if solve_status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        plain_diag, structured_diag = _analyze_infeasibility_root_causes(
+            staff_list=staff_list,
+            shift_types=shift_types,
+            days=days,
+            rules=rules,
+            blocked_staff_days=blocked_staff_days,
+            shift_net_map=shift_net_map,
+        )
         return RosterRepairResponse(
             status="INFEASIBLE",
             rule_pack_version=rules["rule_pack_version"],
@@ -932,10 +1164,8 @@ def repair_roster_minimal_disruption(
             changed_count=0,
             removed_assignments=[],
             assignments=[],
-            diagnostics=[
-                f"No feasible repair found under {rules['rule_pack_version']} ({payload.regime}) after applying absences.",
-                "Available active staff cannot cover required shifts without breaching 11h rest, weekly hour caps, or skill quotas.",
-            ],
+            diagnostics=plain_diag,
+            structured_diagnostics=structured_diag,
         )
 
     repaired_assignments: list[AssignmentItem] = []
@@ -992,4 +1222,5 @@ def repair_roster_minimal_disruption(
         removed_assignments=removed_assignments,
         assignments=repaired_assignments,
         diagnostics=[],
+        structured_diagnostics=[],
     )

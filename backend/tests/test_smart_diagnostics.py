@@ -1,10 +1,10 @@
-from datetime import time
+﻿from datetime import time
 
 from fastapi.testclient import TestClient
 
 from app.core.database import Base, SessionLocal, engine
 from app.main import app
-from app.models import CoverageRequirement, ShiftType, Skill, Staff, SkillRequirement
+from app.models import CoverageRequirement, ShiftType, Skill, SkillRequirement, Staff
 
 client = TestClient(app)
 
@@ -67,3 +67,4 @@ def test_smart_diagnostics_pinpoints_skill_and_headcount_shortages() -> None:
     finally:
         Base.metadata.drop_all(bind=engine)
         Base.metadata.create_all(bind=engine)
+        client.post("/api/templates/seed", json={"template_key": "supermarket"})
