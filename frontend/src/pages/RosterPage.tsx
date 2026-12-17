@@ -1,4 +1,4 @@
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+﻿import { type FormEvent, useEffect, useMemo, useState } from "react";
 import apiClient from "../api/client";
 import { useAuth } from "../context/AuthContext";
 
@@ -15,6 +15,16 @@ interface AssignmentItem {
   is_night: boolean;
   is_locked?: boolean;
   diff_status?: "UNCHANGED" | "REASSIGNED" | "ADDED";
+}
+
+interface DiagnosticItem {
+  rule_code: string;
+  severity: "ERROR" | "WARNING";
+  affected_date?: string | null;
+  shift_name?: string | null;
+  deficit_count: number;
+  summary: string;
+  suggested_action: string;
 }
 
 interface FairnessMetrics {
@@ -36,6 +46,7 @@ interface RosterGenerateResponse {
   assignments: AssignmentItem[];
   fairness?: FairnessMetrics | null;
   diagnostics: string[];
+  structured_diagnostics?: DiagnosticItem[];
 }
 
 interface RosterRepairResponse {
@@ -48,6 +59,22 @@ interface RosterRepairResponse {
   removed_assignments: AssignmentItem[];
   assignments: AssignmentItem[];
   diagnostics: string[];
+  structured_diagnostics?: DiagnosticItem[];
+}
+
+interface ManualOverrideResponse {
+  rule_pack_version: string;
+  regime: StatutoryRegime;
+  is_compliant: boolean;
+  total_assignments: number;
+  assignments: AssignmentItem[];
+  applied_override: AssignmentItem | null;
+  warnings: string[];
+}
+
+interface ShiftTypeOption {
+  id: number;
+  name: string;
 }
 
 interface IndependentValidationResponse {
@@ -150,7 +177,19 @@ export default function RosterPage() {
     removed: AssignmentItem[];
   } | null>(null);
 
-  // [SC-214] Independent Validator & [SC-206] Cost Estimate Diagnostics Drawer
+  // [SC-303] Smart Diagnostics Drawer
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+
+  // [SC-303] Interactive Shift Lock & Manual Override Modal
+  const [shiftTypes, setShiftTypes] = useState<ShiftTypeOption[]>([]);
+  const [overrideTarget, setOverrideTarget] = useState<AssignmentItem | null>(null);
+  const [overrideShiftId, setOverrideShiftId] = useState<string>("");
+  const [overrideLocked, setOverrideLocked] = useState<boolean>(true);
+  const [overrideSubmitting, setOverrideSubmitting] = useState(false);
+  const [overrideError, setOverrideError] = useState<string>("");
+  const [overrideWarnings, setOverrideWarnings] = useState<string[]>([]);
+
+  // [SC-214] Independent Validator & [SC-206] Cost Estimate Diagnostics
   const [auditResult, setAuditResult] = useState<IndependentValidationResponse | null>(null);
   const [costResult, setCostResult] = useState<CostEstimateResponse | null>(null);
 
@@ -165,6 +204,10 @@ export default function RosterPage() {
 
   useEffect(() => {
     void refreshVersions();
+    apiClient
+      .get<ShiftTypeOption[]>("/shift-types")
+      .then((res) => setShiftTypes(res.data))
+      .catch(() => undefined);
   }, []);
 
   const handleGenerate = async (e: FormEvent) => {
@@ -175,8 +218,19 @@ export default function RosterPage() {
     setRepairSummary(null);
     setAuditResult(null);
     setCostResult(null);
+    setOverrideWarnings([]);
     setActiveRosterId(null);
     setActiveVersionId(null);
+
+    const lockedAssignments = roster
+      ? roster.assignments
+          .filter((a) => a.is_locked)
+          .map((a) => ({
+            date: a.date,
+            shift_type_id: a.shift_type_id,
+            staff_id: a.staff_id,
+          }))
+      : [];
 
     try {
       const res = await apiClient.post<RosterGenerateResponse>("/rosters/generate", {
@@ -184,12 +238,18 @@ export default function RosterPage() {
         num_days: Number(numDays),
         regime,
         time_limit_seconds: 8.0,
+        locked_assignments: lockedAssignments,
       });
       setRoster(res.data);
       setShiftFilter("ALL");
-      if (res.data.assignments.length > 0) {
-        setAbsentStaffId(res.data.assignments[0].staff_id);
-        setAbsentDate(res.data.assignments[0].date);
+      if (res.data.status === "INFEASIBLE") {
+        setDiagnosticsOpen(true);
+      } else {
+        setDiagnosticsOpen(false);
+        if (res.data.assignments.length > 0) {
+          setAbsentStaffId(res.data.assignments[0].staff_id);
+          setAbsentDate(res.data.assignments[0].date);
+        }
       }
     } catch (err: unknown) {
       const detail =
@@ -201,6 +261,71 @@ export default function RosterPage() {
       );
     } finally {
       setGenerating(false);
+    }
+  };
+
+  const openOverrideModal = (item: AssignmentItem) => {
+    setOverrideTarget(item);
+    setOverrideShiftId(String(item.shift_type_id));
+    setOverrideLocked(item.is_locked ?? true);
+    setOverrideError("");
+  };
+
+  const handleApplyOverride = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!roster || !overrideTarget) return;
+    setOverrideSubmitting(true);
+    setOverrideError("");
+    setOverrideWarnings([]);
+    setNotice("");
+
+    try {
+      const res = await apiClient.post<ManualOverrideResponse>(
+        "/rosters/assignments/override",
+        {
+          start_date: startDate,
+          num_days: Number(numDays),
+          regime,
+          assignments: roster.assignments,
+          target_date: overrideTarget.date,
+          target_staff_id: overrideTarget.staff_id,
+          new_shift_type_id: overrideShiftId === "CLEAR" ? null : Number(overrideShiftId),
+          is_locked: overrideLocked,
+        }
+      );
+
+      setRoster({
+        ...roster,
+        total_assignments: res.data.total_assignments,
+        assignments: res.data.assignments,
+      });
+      setOverrideWarnings(res.data.warnings || []);
+      setNotice(
+        overrideShiftId === "CLEAR"
+          ? `Cleared shift for ${overrideTarget.staff_name} on ${overrideTarget.date}.`
+          : `Updated ${overrideTarget.staff_name} on ${overrideTarget.date} (${
+              overrideLocked ? "Locked" : "Unlocked"
+            }).`
+      );
+      setOverrideTarget(null);
+    } catch (err: unknown) {
+      const detail = (
+        err as {
+          response?: {
+            data?: { detail?: string | { message?: string; violations?: string[] } };
+          };
+        }
+      )?.response?.data?.detail;
+      if (typeof detail === "object" && detail !== null) {
+        const list = detail.violations?.join(" • ") || "";
+        setOverrideError(`${detail.message || "Override rejected."} ${list}`.trim());
+      } else if (typeof detail === "string") {
+        setOverrideError(detail);
+      } else {
+        setOverrideError("Manual override rejected due to statutory rule violation.");
+      }
+    } finally {
+      setOverrideSubmitting(false);
     }
   };
 
@@ -305,7 +430,9 @@ export default function RosterPage() {
           total_assignments: 0,
           assignments: [],
           diagnostics: res.data.diagnostics,
+          structured_diagnostics: res.data.structured_diagnostics,
         });
+        setDiagnosticsOpen(true);
       } else {
         setRoster({
           status: res.data.status,
@@ -315,6 +442,7 @@ export default function RosterPage() {
           assignments: res.data.assignments,
           fairness: roster.fairness,
           diagnostics: res.data.diagnostics,
+          structured_diagnostics: res.data.structured_diagnostics,
         });
         setRepairSummary({
           unchanged: res.data.unchanged_count,
@@ -435,6 +563,11 @@ export default function RosterPage() {
     );
   }, [roster, filteredAssignments]);
 
+  const lockedCount = useMemo(
+    () => (roster ? roster.assignments.filter((a) => a.is_locked).length : 0),
+    [roster]
+  );
+
   const exportCsv = () => {
     if (!roster || roster.assignments.length === 0) return;
     const header = [
@@ -444,6 +577,7 @@ export default function RosterPage() {
       "Shift Name",
       "Net Hours",
       "Night Shift",
+      "Locked",
       "Diff Status",
       "Regime",
       "Rule Pack",
@@ -455,6 +589,7 @@ export default function RosterPage() {
       `"${a.shift_name.replace(/"/g, '""')}"`,
       (a.net_minutes / 60).toFixed(2),
       a.is_night ? "Yes" : "No",
+      a.is_locked ? "Yes" : "No",
       a.diff_status || "UNCHANGED",
       roster.regime,
       roster.rule_pack_version,
@@ -495,7 +630,7 @@ export default function RosterPage() {
               CP-SAT Statutory Roster Generator
             </h1>
             <p style={{ fontSize: "0.8125rem", color: "var(--color-text-muted)", marginTop: "0.2rem" }}>
-              Enforces Sri Lankan 11h rest (SL-HC-06), weekly rest days (SL-HC-04), approved leaves, and versioned publishing.
+              Click any assigned shift to lock, unlock, or manually override with live Sri Lankan labour compliance checks.
             </p>
           </div>
           <span
@@ -626,7 +761,23 @@ export default function RosterPage() {
         </div>
       )}
 
-      {/* Infeasible Diagnostics Banner */}
+      {overrideWarnings.length > 0 && (
+        <div
+          style={{
+            padding: "0.875rem 1rem",
+            borderRadius: "0.5rem",
+            backgroundColor: "#fffbeb",
+            border: "1px solid #fde68a",
+            color: "#92400e",
+            fontSize: "0.8125rem",
+          }}
+        >
+          <strong>Coverage Warnings after Manual Override:</strong>{" "}
+          {overrideWarnings.join(" • ")}
+        </div>
+      )}
+
+      {/* Infeasible Diagnostics Banner + [SC-303] Drawer Trigger */}
       {roster && roster.status === "INFEASIBLE" && (
         <section
           style={{
@@ -635,23 +786,43 @@ export default function RosterPage() {
             borderRadius: "0.75rem",
             padding: "1.25rem",
             color: "#991b1b",
+            display: "flex",
+            flexWrap: "wrap",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "1rem",
           }}
         >
-          <h2 style={{ fontSize: "1.0625rem", fontWeight: 700, marginBottom: "0.5rem" }}>
-            Infeasible Schedule ({roster.rule_pack_version} • {roster.regime})
-          </h2>
-          <ul style={{ margin: "0 0 0 1.25rem", padding: 0, fontSize: "0.875rem", lineHeight: 1.6 }}>
-            {roster.diagnostics.map((d) => (
-              <li key={d}>{d}</li>
-            ))}
-          </ul>
+          <div style={{ flex: "1 1 320px" }}>
+            <h2 style={{ fontSize: "1.0625rem", fontWeight: 700, marginBottom: "0.4rem" }}>
+              Infeasible Schedule ({roster.rule_pack_version} • {roster.regime})
+            </h2>
+            <p style={{ fontSize: "0.875rem", margin: 0 }}>
+              Found {roster.structured_diagnostics?.length || roster.diagnostics.length} statutory or capacity conflict(s) preventing a compliant roster.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDiagnosticsOpen(true)}
+            style={{
+              padding: "0.5rem 1rem",
+              borderRadius: "0.375rem",
+              border: "none",
+              backgroundColor: "#991b1b",
+              color: "#ffffff",
+              fontSize: "0.8125rem",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            Open Smart Diagnostics Drawer
+          </button>
         </section>
       )}
 
       {/* Feasible / Optimal Output */}
       {roster && roster.status !== "INFEASIBLE" && (
         <>
-          {/* [SC-208] & [SC-220] Repair Diff Summary Banner */}
           {repairSummary && (
             <section
               style={{
@@ -717,6 +888,20 @@ export default function RosterPage() {
               <span style={{ fontSize: "0.875rem", fontWeight: 600 }}>
                 {roster.total_assignments} Assignments • {staffRows.length} Active Staff
               </span>
+              {lockedCount > 0 && (
+                <span
+                  style={{
+                    backgroundColor: "#f1f5f9",
+                    color: "#0f172a",
+                    padding: "0.2rem 0.65rem",
+                    borderRadius: "999px",
+                    fontSize: "0.75rem",
+                    fontWeight: 700,
+                  }}
+                >
+                  Locked: {lockedCount}
+                </span>
+              )}
               {roster.fairness && (
                 <span
                   style={{
@@ -889,7 +1074,6 @@ export default function RosterPage() {
             </div>
           </div>
 
-          {/* Independent Compliance Audit & Payroll Cost Summary Cards */}
           {(auditResult || costResult) && (
             <div
               style={{
@@ -964,7 +1148,7 @@ export default function RosterPage() {
                     {dateColumns.map((d) => {
                       const { weekday, dayLabel } = formatShortDay(d);
                       return (
-                        <th key={d} style={{ padding: "0.625rem 0.5rem", textAlign: "center", minWidth: "104px" }}>
+                        <th key={d} style={{ padding: "0.625rem 0.5rem", textAlign: "center", minWidth: "110px" }}>
                           <div style={{ fontWeight: 700 }}>{weekday}</div>
                           <div style={{ fontSize: "0.7rem", color: "var(--color-text-muted)" }}>{dayLabel}</div>
                         </th>
@@ -989,26 +1173,46 @@ export default function RosterPage() {
                         return (
                           <td key={d} style={{ padding: "0.5rem", textAlign: "center" }}>
                             {cell ? (
-                              <div style={{ display: "inline-flex", flexDirection: "column", alignItems: "center", gap: "0.2rem" }}>
-                                <span
-                                  style={{
-                                    display: "inline-block",
-                                    padding: "0.25rem 0.5rem",
-                                    borderRadius: "0.375rem",
-                                    fontWeight: 600,
-                                    fontSize: "0.75rem",
-                                    backgroundColor: cell.is_night ? "#e0e7ff" : "#ccfbf1",
-                                    color: cell.is_night ? "#3730a3" : "#115e59",
-                                  }}
-                                >
-                                  {cell.shift_name}
-                                </span>
+                              <button
+                                type="button"
+                                onClick={() => openOverrideModal(cell)}
+                                title="Click to lock, unlock, or manually override this shift"
+                                style={{
+                                  display: "inline-flex",
+                                  flexDirection: "column",
+                                  alignItems: "center",
+                                  gap: "0.2rem",
+                                  padding: "0.3rem 0.5rem",
+                                  borderRadius: "0.375rem",
+                                  border: cell.is_locked ? "2px solid #0f172a" : "1px solid transparent",
+                                  backgroundColor: cell.is_night ? "#e0e7ff" : "#ccfbf1",
+                                  color: cell.is_night ? "#3730a3" : "#115e59",
+                                  fontWeight: 600,
+                                  fontSize: "0.75rem",
+                                  cursor: "pointer",
+                                }}
+                              >
+                                <span>{cell.shift_name}</span>
+                                {cell.is_locked && (
+                                  <span
+                                    style={{
+                                      fontSize: "0.6rem",
+                                      fontWeight: 700,
+                                      padding: "0.05rem 0.3rem",
+                                      borderRadius: "999px",
+                                      backgroundColor: "#0f172a",
+                                      color: "#ffffff",
+                                    }}
+                                  >
+                                    LOCKED
+                                  </span>
+                                )}
                                 {isChanged && (
                                   <span
                                     style={{
-                                      fontSize: "0.625rem",
+                                      fontSize: "0.6rem",
                                       fontWeight: 700,
-                                      padding: "0.1rem 0.35rem",
+                                      padding: "0.05rem 0.3rem",
                                       borderRadius: "999px",
                                       backgroundColor: cell.diff_status === "ADDED" ? "#dcfce7" : "#fef3c7",
                                       color: cell.diff_status === "ADDED" ? "#166534" : "#92400e",
@@ -1017,7 +1221,7 @@ export default function RosterPage() {
                                     {cell.diff_status}
                                   </span>
                                 )}
-                              </div>
+                              </button>
                             ) : (
                               <span
                                 style={{
@@ -1050,8 +1254,10 @@ export default function RosterPage() {
                     <th style={{ padding: "0.625rem 1rem" }}>Code</th>
                     <th style={{ padding: "0.625rem 1rem" }}>Staff</th>
                     <th style={{ padding: "0.625rem 1rem" }}>Shift</th>
+                    <th style={{ padding: "0.625rem 1rem" }}>Lock</th>
                     <th style={{ padding: "0.625rem 1rem" }}>Diff Status</th>
                     <th style={{ padding: "0.625rem 1rem" }}>Duration</th>
+                    <th style={{ padding: "0.625rem 1rem", textAlign: "right" }}>Action</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1064,6 +1270,15 @@ export default function RosterPage() {
                       <td style={{ padding: "0.625rem 1rem" }}>{item.employee_code}</td>
                       <td style={{ padding: "0.625rem 1rem", fontWeight: 600 }}>{item.staff_name}</td>
                       <td style={{ padding: "0.625rem 1rem" }}>{item.shift_name}</td>
+                      <td style={{ padding: "0.625rem 1rem" }}>
+                        {item.is_locked ? (
+                          <span style={{ fontSize: "0.7rem", fontWeight: 700, padding: "0.15rem 0.45rem", borderRadius: "999px", backgroundColor: "#0f172a", color: "#ffffff" }}>
+                            LOCKED
+                          </span>
+                        ) : (
+                          <span style={{ fontSize: "0.7rem", color: "#64748b" }}>Open</span>
+                        )}
+                      </td>
                       <td style={{ padding: "0.625rem 1rem" }}>
                         <span
                           style={{
@@ -1089,6 +1304,23 @@ export default function RosterPage() {
                         </span>
                       </td>
                       <td style={{ padding: "0.625rem 1rem" }}>{formatHours(item.net_minutes)}</td>
+                      <td style={{ padding: "0.625rem 1rem", textAlign: "right" }}>
+                        <button
+                          type="button"
+                          onClick={() => openOverrideModal(item)}
+                          style={{
+                            padding: "0.25rem 0.55rem",
+                            borderRadius: "0.375rem",
+                            border: "1px solid var(--color-border)",
+                            backgroundColor: "#ffffff",
+                            fontSize: "0.75rem",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                          }}
+                        >
+                          Lock / Edit
+                        </button>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -1201,6 +1433,255 @@ export default function RosterPage() {
             </tbody>
           </table>
         </section>
+      )}
+
+      {/* [SC-303] Smart Diagnostics Slide-Over Drawer */}
+      {diagnosticsOpen && roster && roster.status === "INFEASIBLE" && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Smart Infeasibility Diagnostics"
+          style={{
+            position: "fixed",
+            inset: 0,
+            backgroundColor: "rgba(15, 23, 42, 0.45)",
+            display: "flex",
+            justifyContent: "flex-end",
+            zIndex: 60,
+          }}
+        >
+          <aside
+            style={{
+              width: "100%",
+              maxWidth: "460px",
+              height: "100%",
+              backgroundColor: "#ffffff",
+              padding: "1.5rem",
+              overflowY: "auto",
+              boxShadow: "-10px 0 25px rgba(0, 0, 0, 0.15)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "1rem",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <div>
+                <h2 style={{ fontSize: "1.125rem", fontWeight: 700, color: "#991b1b" }}>
+                  Smart Diagnostics Drawer
+                </h2>
+                <p style={{ fontSize: "0.75rem", color: "var(--color-text-muted)", marginTop: "0.15rem" }}>
+                  Rule Pack: {roster.rule_pack_version} • Regime: {roster.regime}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDiagnosticsOpen(false)}
+                style={{
+                  padding: "0.35rem 0.65rem",
+                  borderRadius: "0.375rem",
+                  border: "1px solid var(--color-border)",
+                  backgroundColor: "#f8fafc",
+                  cursor: "pointer",
+                  fontWeight: 600,
+                }}
+              >
+                Close
+              </button>
+            </div>
+
+            {roster.structured_diagnostics && roster.structured_diagnostics.length > 0 ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: "0.875rem" }}>
+                {roster.structured_diagnostics.map((item, idx) => (
+                  <div
+                    key={`${item.rule_code}-${item.affected_date}-${idx}`}
+                    style={{
+                      border: "1px solid #fecaca",
+                      backgroundColor: "#fef2f2",
+                      borderRadius: "0.625rem",
+                      padding: "0.875rem",
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+                      <span
+                        style={{
+                          fontSize: "0.7rem",
+                          fontWeight: 700,
+                          padding: "0.15rem 0.5rem",
+                          borderRadius: "999px",
+                          backgroundColor: "#991b1b",
+                          color: "#ffffff",
+                        }}
+                      >
+                        {item.rule_code}
+                      </span>
+                      <span style={{ fontSize: "0.72rem", color: "#7f1d1d", fontWeight: 600 }}>
+                        {item.affected_date || "All Dates"}
+                        {item.shift_name ? ` • ${item.shift_name}` : ""}
+                      </span>
+                    </div>
+                    <p style={{ fontSize: "0.8125rem", color: "#7f1d1d", marginTop: "0.5rem", lineHeight: 1.45 }}>
+                      {item.summary}
+                    </p>
+                    <div
+                      style={{
+                        marginTop: "0.5rem",
+                        padding: "0.5rem 0.625rem",
+                        borderRadius: "0.375rem",
+                        backgroundColor: "#ffffff",
+                        border: "1px solid #fecaca",
+                        fontSize: "0.78rem",
+                        color: "#0f172a",
+                      }}
+                    >
+                      <strong>Suggested Fix:</strong> {item.suggested_action}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <ul style={{ margin: 0, paddingLeft: "1.25rem", fontSize: "0.875rem", color: "#7f1d1d" }}>
+                {roster.diagnostics.map((d) => (
+                  <li key={d} style={{ marginBottom: "0.5rem" }}>
+                    {d}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </aside>
+        </div>
+      )}
+
+      {/* [SC-303] Interactive Shift Lock & Manual Override Modal */}
+      {overrideTarget && roster && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Lock or Override Shift Assignment"
+          style={{
+            position: "fixed",
+            inset: 0,
+            backgroundColor: "rgba(15, 23, 42, 0.55)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "1rem",
+            zIndex: 55,
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: "#ffffff",
+              borderRadius: "0.75rem",
+              padding: "1.5rem",
+              width: "100%",
+              maxWidth: "460px",
+              boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.15)",
+            }}
+          >
+            <h2 style={{ fontSize: "1.125rem", fontWeight: 700 }}>
+              Lock / Manual Override Shift
+            </h2>
+            <p style={{ fontSize: "0.8125rem", color: "var(--color-text-muted)", marginTop: "0.25rem" }}>
+              {overrideTarget.staff_name} ({overrideTarget.employee_code}) • {overrideTarget.date}
+            </p>
+
+            {overrideError && (
+              <div
+                style={{
+                  marginTop: "0.75rem",
+                  padding: "0.625rem 0.75rem",
+                  borderRadius: "0.375rem",
+                  backgroundColor: "#fee2e2",
+                  color: "#991b1b",
+                  fontSize: "0.8rem",
+                }}
+              >
+                {overrideError}
+              </div>
+            )}
+
+            <form
+              onSubmit={handleApplyOverride}
+              style={{ display: "flex", flexDirection: "column", gap: "0.875rem", marginTop: "1rem" }}
+            >
+              <div>
+                <label style={{ display: "block", fontSize: "0.75rem", fontWeight: 600, marginBottom: "0.25rem" }}>
+                  Assigned Shift
+                </label>
+                <select
+                  value={overrideShiftId}
+                  onChange={(e) => setOverrideShiftId(e.target.value)}
+                  style={{
+                    width: "100%",
+                    padding: "0.5rem",
+                    borderRadius: "0.375rem",
+                    border: "1px solid var(--color-border)",
+                  }}
+                >
+                  {shiftTypes.map((st) => (
+                    <option key={st.id} value={String(st.id)}>
+                      {st.name}
+                    </option>
+                  ))}
+                  {!shiftTypes.some((st) => st.id === overrideTarget.shift_type_id) && (
+                    <option value={String(overrideTarget.shift_type_id)}>
+                      {overrideTarget.shift_name}
+                    </option>
+                  )}
+                  <option value="CLEAR">— Clear Shift (Day Off) —</option>
+                </select>
+              </div>
+
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "0.5rem",
+                  fontSize: "0.8125rem",
+                  fontWeight: 500,
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={overrideLocked}
+                  onChange={(e) => setOverrideLocked(e.target.checked)}
+                />
+                Lock this shift so CP-SAT preserves it on re-generation
+              </label>
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.5rem", marginTop: "0.5rem" }}>
+                <button
+                  type="button"
+                  onClick={() => setOverrideTarget(null)}
+                  style={{
+                    padding: "0.5rem 0.875rem",
+                    borderRadius: "0.375rem",
+                    border: "1px solid var(--color-border)",
+                    backgroundColor: "#ffffff",
+                    cursor: "pointer",
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={overrideSubmitting}
+                  style={{
+                    padding: "0.5rem 1rem",
+                    borderRadius: "0.375rem",
+                    border: "none",
+                    backgroundColor: "var(--color-primary)",
+                    color: "#ffffff",
+                    fontWeight: 600,
+                    cursor: overrideSubmitting ? "wait" : "pointer",
+                  }}
+                >
+                  {overrideSubmitting ? "Validating..." : "Apply Override"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
       {/* [SC-208] Mark Absent & Auto-Repair Modal */}
