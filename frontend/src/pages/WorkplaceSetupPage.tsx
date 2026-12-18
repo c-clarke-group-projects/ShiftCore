@@ -230,7 +230,7 @@ export default function WorkplaceSetupPage() {
                 flexDirection: "column",
                 justifyContent: "space-between",
                 gap: "0.875rem",
-                backgroundColor: "#f8fafc",
+                backgroundColor: "var(--color-bg-subtle)",
               }}
             >
               <div>
@@ -266,7 +266,7 @@ export default function WorkplaceSetupPage() {
                       key={sk}
                       style={{
                         fontSize: "0.6875rem",
-                        backgroundColor: "#ffffff",
+                        backgroundColor: "var(--color-bg-surface)",
                         border: "1px solid var(--color-border)",
                         padding: "0.15rem 0.45rem",
                         borderRadius: "0.375rem",
