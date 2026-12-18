@@ -36,7 +36,7 @@ export default function BootScreen({ children }: { children: ReactNode }) {
 
     const today = new Date().toISOString().slice(0, 10);
     const isReturnToday = localStorage.getItem(BOOT_KEY) === today;
-    const stepDelay = isReturnToday ? 140 : 280;
+    const stepDelay = isReturnToday ? 500 : 850;
 
     const slowTimer = window.setTimeout(() => setSlow(true), 4000);
 
@@ -62,7 +62,7 @@ export default function BootScreen({ children }: { children: ReactNode }) {
 
       // Stage 4: Workspace
       updateStage(4, "active");
-      await new Promise((r) => setTimeout(r, isReturnToday ? 180 : 320));
+      await new Promise((r) => setTimeout(r, isReturnToday ? 600 : 1000));
       updateStage(4, "done");
 
       localStorage.setItem(BOOT_KEY, today);
