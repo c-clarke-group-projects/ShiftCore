@@ -1,11 +1,16 @@
-﻿import { useState, type ReactNode } from "react";
-import { NavLink, Navigate, useLocation } from "react-router-dom";
+﻿import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { NavLink, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
+import ShiftLogo from "./ShiftLogo";
+
+const API_HEALTH_URL = "http://localhost:8000/health";
+const COLLAPSE_KEY = "shiftcore_sidebar_collapsed";
 
 interface NavItem {
   to: string;
   label: string;
+  group: "Plan" | "Operate" | "Insights";
   icon: ReactNode;
 }
 
@@ -24,6 +29,7 @@ const NAV_ITEMS: NavItem[] = [
   {
     to: "/",
     label: "Dashboard",
+    group: "Plan",
     icon: (
       <svg {...iconProps}>
         <rect x="3" y="3" width="7" height="7" rx="1" />
@@ -36,6 +42,7 @@ const NAV_ITEMS: NavItem[] = [
   {
     to: "/workplace",
     label: "Workplace Setup",
+    group: "Plan",
     icon: (
       <svg {...iconProps}>
         <path d="M3 21h18" />
@@ -47,6 +54,7 @@ const NAV_ITEMS: NavItem[] = [
   {
     to: "/staff",
     label: "Staff Management",
+    group: "Plan",
     icon: (
       <svg {...iconProps}>
         <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
@@ -59,6 +67,7 @@ const NAV_ITEMS: NavItem[] = [
   {
     to: "/shifts",
     label: "Shifts & Coverage",
+    group: "Plan",
     icon: (
       <svg {...iconProps}>
         <circle cx="12" cy="12" r="10" />
@@ -69,6 +78,7 @@ const NAV_ITEMS: NavItem[] = [
   {
     to: "/leaves",
     label: "Leave & Unavailability",
+    group: "Plan",
     icon: (
       <svg {...iconProps}>
         <rect x="3" y="4" width="18" height="18" rx="2" />
@@ -81,6 +91,7 @@ const NAV_ITEMS: NavItem[] = [
   {
     to: "/roster",
     label: "Roster Planner",
+    group: "Operate",
     icon: (
       <svg {...iconProps}>
         <rect x="3" y="3" width="18" height="18" rx="2" />
@@ -91,6 +102,7 @@ const NAV_ITEMS: NavItem[] = [
   {
     to: "/analytics",
     label: "Fairness & Cost Analytics",
+    group: "Insights",
     icon: (
       <svg {...iconProps}>
         <line x1="18" y1="20" x2="18" y2="10" />
@@ -101,11 +113,72 @@ const NAV_ITEMS: NavItem[] = [
   },
 ];
 
+const GROUPS: Array<NavItem["group"]> = ["Plan", "Operate", "Insights"];
+
 export default function AppShell({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const location = useLocation();
+  const navigate = useNavigate();
+
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState<boolean>(
+    () => localStorage.getItem(COLLAPSE_KEY) === "1"
+  );
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [apiStatus, setApiStatus] = useState<{ online: boolean; ms: number | null }>({
+    online: true,
+    ms: null,
+  });
+
+  // Persist sidebar collapse preference
+  useEffect(() => {
+    localStorage.setItem(COLLAPSE_KEY, collapsed ? "1" : "0");
+  }, [collapsed]);
+
+  // Live API latency ping (every 30s)
+  useEffect(() => {
+    let active = true;
+    const ping = async () => {
+      const start = performance.now();
+      try {
+        const res = await fetch(API_HEALTH_URL);
+        const ms = Math.round(performance.now() - start);
+        if (active) setApiStatus({ online: res.ok, ms: res.ok ? ms : null });
+      } catch {
+        if (active) setApiStatus({ online: false, ms: null });
+      }
+    };
+    void ping();
+    const id = window.setInterval(() => void ping(), 30000);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, []);
+
+  // Ctrl+K / Cmd+K command palette shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      } else if (e.key === "Escape") {
+        setPaletteOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return NAV_ITEMS;
+    return NAV_ITEMS.filter(
+      (i) => i.label.toLowerCase().includes(q) || i.group.toLowerCase().includes(q)
+    );
+  }, [search]);
 
   if (!user) {
     return <Navigate to="/login" replace />;
@@ -114,82 +187,148 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const activeItem =
     NAV_ITEMS.find((item) => item.to === location.pathname) || NAV_ITEMS[0];
 
-  const renderSidebarContent = () => (
-    <>
-      <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", marginBottom: "1.75rem", padding: "0 0.5rem" }}>
+  const renderSidebarContent = (isMobile = false) => {
+    const isRail = collapsed && !isMobile;
+
+    return (
+      <>
+        {/* Logo + Collapse Toggle */}
         <div
           style={{
-            width: 38,
-            height: 38,
-            borderRadius: "0.65rem",
-            background: "linear-gradient(135deg, #2563eb 0%, #14b8a6 100%)",
             display: "flex",
             alignItems: "center",
-            justifyContent: "center",
-            color: "#ffffff",
-            fontWeight: 800,
-            fontSize: "1.1rem",
-            boxShadow: "0 6px 14px rgba(20, 184, 166, 0.35)",
+            justifyContent: isRail ? "center" : "space-between",
+            marginBottom: "1.5rem",
+            padding: "0 0.25rem",
+            minHeight: "40px",
           }}
         >
-          S
+          <ShiftLogo
+            variant={isRail ? "icon" : "horizontal"}
+            colorMode="white"
+            size={34}
+          />
+          {!isMobile && (
+            <button
+              type="button"
+              onClick={() => setCollapsed((c) => !c)}
+              aria-label={isRail ? "Expand sidebar" : "Collapse sidebar"}
+              title={isRail ? "Expand sidebar" : "Collapse sidebar"}
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: "6px",
+                border: "1px solid rgba(255,255,255,0.14)",
+                backgroundColor: "rgba(255,255,255,0.06)",
+                color: "#cbd5e1",
+                cursor: "pointer",
+                display: isRail ? "none" : "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                fontSize: "12px",
+              }}
+            >
+              ‹
+            </button>
+          )}
         </div>
-        <div>
-          <div style={{ fontSize: "1.15rem", fontWeight: 700, color: "#ffffff", letterSpacing: "-0.02em" }}>
-            ShiftCore
-          </div>
-          <div style={{ fontSize: "0.72rem", color: "#5eead4", fontWeight: 500 }}>
-            Ocean CP-SAT Engine
-          </div>
-        </div>
-      </div>
 
-      <nav style={{ display: "flex", flexDirection: "column", gap: "0.3rem", flex: 1 }}>
-        {NAV_ITEMS.map((item) => (
-          <NavLink
-            key={item.to}
-            to={item.to}
-            end={item.to === "/"}
-            onClick={() => setMobileOpen(false)}
-            style={({ isActive }) => ({
-              display: "flex",
-              alignItems: "center",
-              gap: "0.7rem",
-              padding: "0.65rem 0.85rem",
-              borderRadius: "0.6rem",
-              textDecoration: "none",
-              fontSize: "0.875rem",
-              fontWeight: isActive ? 600 : 500,
-              color: isActive ? "var(--sidebar-text-active)" : "var(--sidebar-text)",
-              background: isActive ? "var(--sidebar-active-bg)" : "transparent",
-              boxShadow: isActive ? "0 4px 12px rgba(29, 91, 214, 0.35)" : "none",
-              transition: "all 160ms ease",
-            })}
+        {/* Grouped Navigation */}
+        <nav style={{ display: "flex", flexDirection: "column", gap: "1.1rem", flex: 1 }}>
+          {GROUPS.map((group) => {
+            const items = NAV_ITEMS.filter((i) => i.group === group);
+            return (
+              <div key={group} style={{ display: "flex", flexDirection: "column", gap: "0.25rem" }}>
+                {!isRail && (
+                  <div
+                    style={{
+                      fontSize: "10px",
+                      fontWeight: 700,
+                      textTransform: "uppercase",
+                      letterSpacing: "0.08em",
+                      color: "#64748b",
+                      padding: "0 0.75rem 0.2rem",
+                    }}
+                  >
+                    {group}
+                  </div>
+                )}
+                {items.map((item) => (
+                  <NavLink
+                    key={item.to}
+                    to={item.to}
+                    end={item.to === "/"}
+                    title={isRail ? item.label : undefined}
+                    onClick={() => setMobileOpen(false)}
+                    style={({ isActive }) => ({
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: isRail ? "center" : "flex-start",
+                      gap: "0.7rem",
+                      padding: isRail ? "0.65rem" : "0.6rem 0.85rem",
+                      borderRadius: "0.6rem",
+                      textDecoration: "none",
+                      fontSize: "0.875rem",
+                      fontWeight: isActive ? 600 : 500,
+                      color: isActive ? "var(--sidebar-text-active)" : "var(--sidebar-text)",
+                      background: isActive ? "var(--sidebar-active-bg)" : "transparent",
+                      borderLeft: !isRail && isActive ? "3px solid #5eead4" : "3px solid transparent",
+                      boxShadow: isActive ? "0 4px 12px rgba(29, 91, 214, 0.3)" : "none",
+                      transition: "all 150ms ease",
+                    })}
+                  >
+                    <span style={{ display: "flex", opacity: 0.92 }}>{item.icon}</span>
+                    {!isRail && <span>{item.label}</span>}
+                  </NavLink>
+                ))}
+              </div>
+            );
+          })}
+        </nav>
+
+        {/* Expand button when in rail mode */}
+        {isRail && (
+          <button
+            type="button"
+            onClick={() => setCollapsed(false)}
+            aria-label="Expand sidebar"
+            title="Expand sidebar"
+            style={{
+              marginTop: "0.75rem",
+              padding: "0.5rem",
+              borderRadius: "8px",
+              border: "1px solid rgba(255,255,255,0.14)",
+              backgroundColor: "rgba(255,255,255,0.06)",
+              color: "#cbd5e1",
+              cursor: "pointer",
+            }}
           >
-            <span style={{ display: "flex", opacity: 0.92 }}>{item.icon}</span>
-            <span>{item.label}</span>
-          </NavLink>
-        ))}
-      </nav>
+            ›
+          </button>
+        )}
 
-      <div
-        style={{
-          marginTop: "1.5rem",
-          padding: "0.85rem",
-          borderRadius: "0.75rem",
-          backgroundColor: "rgba(255, 255, 255, 0.06)",
-          border: "1px solid rgba(255, 255, 255, 0.08)",
-          fontSize: "0.74rem",
-          color: "#94a3b8",
-        }}
-      >
-        <div style={{ color: "#5eead4", fontWeight: 700, marginBottom: "0.2rem" }}>
-          SL-2026-v1 Rule Pack
-        </div>
-        <div>Shop &amp; Office / Factories</div>
-      </div>
-    </>
-  );
+        {/* Rule Pack Footer Card */}
+        {!isRail && (
+          <div
+            style={{
+              marginTop: "1rem",
+              padding: "0.85rem",
+              borderRadius: "0.75rem",
+              backgroundColor: "rgba(255, 255, 255, 0.06)",
+              border: "1px solid rgba(255, 255, 255, 0.09)",
+              fontSize: "0.74rem",
+              color: "#94a3b8",
+            }}
+          >
+            <div style={{ color: "#5eead4", fontWeight: 700, marginBottom: "0.2rem" }}>
+              SL-2026-v1 Rule Pack
+            </div>
+            <div>Shop &amp; Office / Factories</div>
+          </div>
+        )}
+      </>
+    );
+  };
 
   return (
     <div style={{ display: "flex", minHeight: "100vh", width: "100%", backgroundColor: "var(--color-bg-app)" }}>
@@ -197,20 +336,21 @@ export default function AppShell({ children }: { children: ReactNode }) {
       <aside
         className="ocean-desktop-sidebar"
         style={{
-          width: "256px",
+          width: collapsed ? "78px" : "256px",
           flexShrink: 0,
           background: "var(--sidebar-bg)",
           color: "#f8fafc",
           display: "flex",
           flexDirection: "column",
-          padding: "1.25rem 1rem",
+          padding: "1.1rem 0.75rem",
           position: "sticky",
           top: 0,
           height: "100vh",
           overflowY: "auto",
+          transition: "width 220ms cubic-bezier(0.22, 1, 0.36, 1)",
         }}
       >
-        {renderSidebarContent()}
+        {renderSidebarContent(false)}
       </aside>
 
       {/* Mobile Drawer Overlay */}
@@ -238,7 +378,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
               boxShadow: "0 20px 40px rgba(0,0,0,0.45)",
             }}
           >
-            {renderSidebarContent()}
+            {renderSidebarContent(true)}
           </aside>
         </div>
       )}
@@ -255,13 +395,14 @@ export default function AppShell({ children }: { children: ReactNode }) {
             alignItems: "center",
             justifyContent: "space-between",
             gap: "0.75rem",
-            padding: "0.75rem 1.5rem",
+            padding: "0.65rem 1.5rem",
             position: "sticky",
             top: 0,
             zIndex: 40,
             boxShadow: "var(--shadow-sm)",
           }}
         >
+          {/* Left: Hamburger + Breadcrumb / Title */}
           <div style={{ display: "flex", alignItems: "center", gap: "0.75rem" }}>
             <button
               type="button"
@@ -285,14 +426,80 @@ export default function AppShell({ children }: { children: ReactNode }) {
               </svg>
             </button>
             <div>
-              <div style={{ fontWeight: 700, fontSize: "1.05rem", letterSpacing: "-0.01em" }}>
+              <div style={{ fontSize: "11px", color: "var(--color-text-muted)", fontWeight: 500 }}>
+                ShiftCore / {activeItem.group}
+              </div>
+              <div style={{ fontWeight: 700, fontSize: "1.02rem", letterSpacing: "-0.01em" }}>
                 {activeItem.label}
               </div>
             </div>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: "0.65rem", flexWrap: "wrap" }}>
-            {/* Theme Toggle Switch */}
+          {/* Right: Command Palette, API Latency, Compliance Shield, Theme, User */}
+          <div style={{ display: "flex", alignItems: "center", gap: "0.55rem", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              aria-label="Open command palette"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "0.5rem",
+                padding: "0.38rem 0.7rem",
+                borderRadius: "0.5rem",
+                border: "1px solid var(--color-border)",
+                backgroundColor: "var(--color-bg-subtle)",
+                color: "var(--color-text-muted)",
+                fontSize: "0.78rem",
+                cursor: "pointer",
+              }}
+            >
+              <span>Search…</span>
+              <kbd
+                style={{
+                  fontSize: "10px",
+                  padding: "1px 5px",
+                  borderRadius: "4px",
+                  border: "1px solid var(--color-border)",
+                  backgroundColor: "var(--color-bg-surface)",
+                }}
+              >
+                Ctrl+K
+              </kbd>
+            </button>
+
+            <span
+              className="ocean-badge"
+              style={{
+                backgroundColor: apiStatus.online ? "var(--color-success-bg)" : "var(--color-danger-bg)",
+                color: apiStatus.online ? "var(--color-success-text)" : "var(--color-danger-text)",
+                borderColor: apiStatus.online ? "var(--color-success-border)" : "var(--color-danger-border)",
+              }}
+              title="Backend API status"
+            >
+              <span
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: "50%",
+                  backgroundColor: apiStatus.online ? "#16a34a" : "#dc2626",
+                }}
+              />
+              {apiStatus.online ? `API ${apiStatus.ms ?? ""}ms` : "API offline"}
+            </span>
+
+            <span
+              className="ocean-badge"
+              style={{
+                backgroundColor: "var(--color-accent-soft)",
+                color: "var(--ocean-teal, #0d9488)",
+                borderColor: "var(--color-border)",
+              }}
+              title="Active statutory rule pack"
+            >
+              SL-2026-v1
+            </span>
+
             <button
               type="button"
               onClick={toggleTheme}
@@ -300,8 +507,8 @@ export default function AppShell({ children }: { children: ReactNode }) {
               style={{
                 display: "inline-flex",
                 alignItems: "center",
-                gap: "0.4rem",
-                padding: "0.4rem 0.75rem",
+                gap: "0.35rem",
+                padding: "0.38rem 0.7rem",
                 borderRadius: "999px",
                 border: "1px solid var(--color-border)",
                 backgroundColor: "var(--color-bg-subtle)",
@@ -311,34 +518,28 @@ export default function AppShell({ children }: { children: ReactNode }) {
                 cursor: "pointer",
               }}
             >
-              <span>{theme === "light" ? "🌙 Dark" : "☀️ Light"}</span>
+              {theme === "light" ? "Dark" : "Light"}
             </button>
 
             <span
+              className="ocean-badge"
               style={{
                 backgroundColor: "var(--color-primary-soft)",
                 color: "var(--color-primary)",
-                fontSize: "0.7rem",
-                fontWeight: 700,
-                padding: "0.25rem 0.6rem",
-                borderRadius: "999px",
                 textTransform: "uppercase",
-                letterSpacing: "0.03em",
               }}
             >
               {user.role}
             </span>
 
-            <span style={{ fontSize: "0.84rem", fontWeight: 600 }}>
-              {user.full_name}
-            </span>
+            <span style={{ fontSize: "0.84rem", fontWeight: 600 }}>{user.full_name}</span>
 
             <button
               type="button"
               onClick={logout}
               style={{
-                padding: "0.4rem 0.8rem",
-                fontSize: "0.8125rem",
+                padding: "0.38rem 0.75rem",
+                fontSize: "0.8rem",
                 fontWeight: 600,
                 borderRadius: "0.5rem",
                 border: "1px solid var(--color-border)",
@@ -366,7 +567,87 @@ export default function AppShell({ children }: { children: ReactNode }) {
         </main>
       </div>
 
-      {/* Responsive CSS rule for mobile sidebar toggle */}
+      {/* Ctrl+K Command Palette Modal */}
+      {paletteOpen && (
+        <div
+          onClick={() => setPaletteOpen(false)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            backgroundColor: "rgba(7, 23, 43, 0.55)",
+            backdropFilter: "blur(3px)",
+            zIndex: 120,
+            display: "flex",
+            alignItems: "flex-start",
+            justifyContent: "center",
+            padding: "12vh 1rem 1rem",
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="ocean-card"
+            style={{
+              width: "100%",
+              maxWidth: "480px",
+              padding: "0.75rem",
+              boxShadow: "var(--shadow-lg)",
+            }}
+          >
+            <input
+              autoFocus
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Jump to a page (e.g. Roster, Staff, Analytics)…"
+              style={{
+                width: "100%",
+                padding: "0.65rem 0.85rem",
+                borderRadius: "0.5rem",
+                fontSize: "0.9rem",
+                marginBottom: "0.5rem",
+              }}
+            />
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.2rem", maxHeight: "280px", overflowY: "auto" }}>
+              {filteredItems.map((item) => (
+                <button
+                  key={item.to}
+                  type="button"
+                  onClick={() => {
+                    navigate(item.to);
+                    setPaletteOpen(false);
+                    setSearch("");
+                  }}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    padding: "0.6rem 0.75rem",
+                    borderRadius: "0.5rem",
+                    border: "none",
+                    backgroundColor: "transparent",
+                    color: "var(--color-text-main)",
+                    cursor: "pointer",
+                    textAlign: "left",
+                    fontSize: "0.875rem",
+                  }}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: "0.6rem" }}>
+                    {item.icon}
+                    {item.label}
+                  </span>
+                  <span style={{ fontSize: "11px", color: "var(--color-text-muted)" }}>{item.group}</span>
+                </button>
+              ))}
+              {filteredItems.length === 0 && (
+                <div style={{ padding: "0.75rem", fontSize: "0.85rem", color: "var(--color-text-muted)" }}>
+                  No matching pages found.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       <style>{`
         @media (max-width: 900px) {
           .ocean-desktop-sidebar { display: none !important; }
