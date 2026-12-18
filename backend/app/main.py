@@ -2,6 +2,7 @@
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.analytics import router as analytics_router
+from app.api.auth import router as auth_router
 from app.api.compliance import router as compliance_router
 from app.api.leaves import router as leaves_router
 from app.api.roster import router as roster_router
@@ -24,6 +25,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(auth_router)
 app.include_router(staff_router)
 app.include_router(shift_types_router)
 app.include_router(compliance_router)
