@@ -1,115 +1,152 @@
-﻿# ShiftCore
-**A Constraint-Based Shift Scheduling and Roster Repair System with Sri Lankan Labour Rule Compliance**
+### 1. Copy & Paste This Into `README.md`
 
-## Tech Stack
-- **Backend:** Python 3, FastAPI, SQLAlchemy, Alembic, PostgreSQL
-- **Solver:** Google OR-Tools CP-SAT
-- **Frontend:** React, TypeScript, Vite
+# ShiftCore — Constraint-Based Workforce Shift Scheduling & Statutory Compliance Engine
 
-## Team & Sprint 1 Leadership
-- **Scrum Master (Sprint 1):** Isiwara
-- **UI/UX Lead:** Keshan
+**ShiftCore** is an automated workforce shift scheduling, compliance validation, and minimal-disruption roster repair platform designed for the Sri Lankan labour market. Powered by **Google OR-Tools (CP-SAT)** and **FastAPI**, ShiftCore generates legally compliant, fair and cost-aware staff rosters while enforcing Sri Lankan statutory labour regulations (**Shop & Office Employees Act** and **Factories Ordinance**).
 
-## Run the solver example
+## Key Features
 
-From `backend`, create a virtual environment and install the declared dependencies.
+### Completed (Sprint 1)
+* **Sri Lankan Labour-Law Rule Pack (`SL-2026-v1`):**
+  * **Dual Statutory Regimes:** Enforces distinct rules for **Shop & Office Employees Act** (45 hrs/week regular cap) and **Factories Ordinance** (48 hrs/week regular cap).
+  * **Hard Statutory Guardrails:** Validates daily work limits (max 8h regular / 12h gross spread-over), mandatory 30-minute meal breaks (>4h shifts), minimum 11-hour inter-shift rest (`SL-HC-06`), mandatory 1 full rest day per 7-day cycle (`SL-HC-04`), and night-work rules (`SL-HC-07`).
+  * **Shift Creation Enforcement:** Rejects non-compliant shift definitions at creation/update time (`HTTP 422`) with exact statutory rule citations.
+* **OR-Tools CP-SAT Roster Optimization Engine:**
+  * Generates conflict-free 7-, 14-, and 28-day rosters satisfying headcount coverage (`HC-2`), required role/skill quotas (`HC-3`), one-shift-per-day limits (`HC-1`), weekly hour caps, and inter-shift rest windows.
+* **Interactive Roster Planner UI & Shift Management:**
+  * Matrix Grid View (with `OFF` day indicators and weekly hour totals), List View, shift filtering, live `SL-2026-v1` compliance meter, one-click Sri Lankan shift presets, and CSV export.
+* **Role-Based Access Control (RBAC) & CI/CD:**
+  * JWT authentication supporting `admin`, `supervisor`, and `staff` roles, backed by automated GitHub Actions CI (`Ruff`, `PyTest`, and `Vite` production builds).
 
-```powershell
+### In Progress & Upcoming (Sprints 2 & 3)
+* **Assignment Lock & Manual Override (`SC-213`):** Pin critical assignments before generation/repair and validate manual overrides against `SL-2026-v1`.
+* **Minimal-Disruption Roster Repair (`SC-204`, `SC-208`):** Re-solve schedules when an employee is marked absent using perturbation penalties to preserve unchanged shifts with visual diff highlights.
+* **Leave Blocking & Overtime/Poya Cost Engine (`SC-203`, `SC-206`):** Hard date-blocking for approved leave/unavailability and statutory overtime (`1.5x`), weekly holiday (`2.0x`), and Poya Day cost estimation.
+* **Smart Infeasibility Diagnostics & Peer Shift Swaps (`SC-302`, `SC-303`, `SC-305`):** Assumption-literal conflict explanations with one-click auto-fix suggestions and compliance-checked peer shift swaps.
+* **Executive Analytics, Audit Trail & Compliance Reports (`SC-304`, `SC-307`):** Fairness score tracking, immutable audit logging, and downloadable PDF/Excel schedules.
+
+---
+
+## Technology Stack
+
+| Layer | Technologies |
+| :--- | :--- |
+| **Backend** | Python 3.11+, FastAPI, SQLAlchemy 2.0, Alembic, PostgreSQL / SQLite |
+| **Optimization Solver** | Google OR-Tools (`cp_model` CP-SAT Solver) |
+| **Frontend** | React 18, TypeScript, Vite, React Router, Axios |
+| **Testing & Quality** | PyTest, Ruff Linter, GitHub Actions CI |
+| **Containerization** | Docker & Docker Compose |
+
+---
+
+## Repository Structure
+
+```text
+ShiftCore/
+├── .github/workflows/       # GitHub Actions CI pipeline (Ruff, PyTest, Frontend Build)
+├── backend/
+│   ├── app/
+│   │   ├── api/             # FastAPI route handlers (auth, staff, shift_types, compliance, roster)
+│   │   ├── models/          # SQLAlchemy ORM models
+│   │   ├── rules/           # Sri Lankan statutory rule pack (sri_lanka_2026_v1.json & loader.py)
+│   │   ├── schemas/         # Pydantic request/response schemas
+│   │   └── main.py          # FastAPI application entrypoint
+│   ├── tests/               # PyTest unit & integration test suites
+│   └── requirements.txt     # Python dependencies
+├── docs/                    # Architecture, UI Design System, QA Test Plan & Labour-Law Rule Pack specs
+├── frontend/
+│   ├── src/
+│   │   ├── api/             # Axios API client & endpoint wrappers
+│   │   ├── components/      # Shared UI components & AppShell layout
+│   │   ├── pages/           # Login, StaffManagement, ShiftCoverage, RosterPage, Dashboard
+│   │   └── App.tsx          # Frontend router configuration
+│   └── package.json         # Node dependencies & build scripts
+└── docker-compose.yml       # Multi-container orchestration (Backend, Frontend, PostgreSQL)
+
+## Getting Started
+
+### Prerequisites
+
+* **Python** 3.11+
+* **Node.js** 18+ and **npm**
+* **Docker & Docker Compose** (optional, for containerized execution)
+
+### 1. Run with Docker Compose (Recommended)
+
+```bash
+git clone [https://github.com/c-clarke-group-projects/ShiftCore.git](https://github.com/c-clarke-group-projects/ShiftCore.git)
+cd ShiftCore
+docker compose up --build
+
+* **Frontend UI:** `http://localhost:5173`
+* **Backend API Docs (Swagger):** `http://localhost:8000/docs`
+
+### 2. Local Development Setup
+
+#### Backend (FastAPI + OR-Tools)
+
+```bash
+cd backend
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m app.solver.solve_demo
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
-```
 
-## Hard-constraint input conventions
+# Windows PowerShell:
+.venv\Scripts\Activate.ps1
+# macOS / Linux:
+# source .venv/bin/activate
 
-`RosterInput.days` contains consecutive, ordered `datetime.date` objects. For
-example, use `date(2026, 11, 23)` in place of a weekday label. The default workweek
-begins on Monday. Set `week_start_weekday` to another weekday when required.
+pip install -r requirements.txt
+uvicorn app.main:app --reload --port 8000
 
-Shift times and durations use integer minutes. An end time earlier than the start
-crosses midnight. Equal start and end times are rejected. Supply unpaid breaks as
-ordered `(start_offset, end_offset)` pairs measured from shift start. `work_minutes`
-must equal the elapsed shift time minus those breaks. Work is counted on each
-calendar date where it occurs, including overnight shifts crossing week or month
-boundaries.
+#### Frontend (React + TypeScript + Vite)
 
-Use `coverage[(date, shift_code)]` to replace both staffing and skill requirements
-for a specific dated shift. Entries without an override use the shift defaults.
-One employee can count toward multiple skill minima when they hold those skills.
+cd frontend
+npm install
+npm run dev
 
-Supply complete `previous_assignments` for relevant rest windows, weeks, months,
-and group-limit periods. The model treats an empty history as a declaration of no
-previous work. Historical assignments use the supplied shift definitions, so
-their times and breaks must match those definitions. Future roster runs must
-include the preceding published assignments as history.
 
-Working-time limits are configurable inputs. Daily overtime is work above
-`normal_daily_minutes` when that optional threshold is supplied. Weekly overtime
-adds excess regular time above `normal_weekly_minutes`, avoiding double counting
-of daily overtime. Weekly excess is attributed in chronological order. Optional
-monthly overtime caps sum this overtime by calendar month. The rule-pack owner
-must confirm that this accounting convention matches each applicable policy.
+## Running Tests & Linting
 
-Weekly rest currently requires full midnight-to-midnight days free of all shift
-occupancy in rolling seven-day windows. Overnight work prevents its ending date
-from counting as a full day off. Half-day and conditional holiday entitlements
-still require policy-specific modeling. Demo thresholds are illustrative inputs.
+# Backend Linting & Unit Tests
+cd backend
+ruff check app --select E9,F63,F7,F82
+python -m pytest -v
 
-Group shift limits support roster, calendar-week and calendar-month periods,
-effective dates, and named consent requirements. Record `rule_pack_version` on
-each input. The result carries that version and daily overtime totals for roster
-dates. Overnight overtime on the following date is included in constraints and
-will appear in that date's roster result when it is scheduled.
+# Frontend Type-Check & Production Build
+cd frontend
+npm run build
 
-`solve_roster` defaults to a 120-second solver search limit. Model construction
-adds to total wall time. `UNKNOWN` means the search stopped without a roster or
-proof of infeasibility. The result preserves that status for callers.
+## Git & Agile Workflow Guidelines
 
-## Database migrations
+* **Branching Strategy:**
+* `main` — Production-ready release branch.
+* `develop` — Active integration branch for completed Sprint features.
+* `feature/SC-xxx-short-description` — Individual feature branches created from `develop` (one owner per subtask).
 
-Set `DATABASE_URL` in the process environment before running Alembic from
-`backend`. Application models must inherit from `app.core.database.Base` and be
-imported by `app.models` so Alembic can discover their tables. The current checkout
-includes shift-type, coverage, and skill-requirement tables and an initial migration.
-From the `backend` directory, start the API and PostgreSQL, then apply the migration:
+* **Commit Convention:** Use clear, scoped messages referencing the Jira ticket ID (e.g., `feat(SC-213): add assignment lock and SL-2026-v1 override validation`).
+* **Pull Requests:** All PRs target `develop` and must pass GitHub Actions CI (`Ruff`, `PyTest` and `npm run build`) before merging.
+
+## Project Team & Scrum Master Rotation
+
+| Member | Primary Focus Areas | Scrum Master Role |
+| --- | --- | --- |
+| **Isiwara** | System Architecture, CP-SAT Solver Engine, Minimal-Disruption Repair, Infeasibility Explainer, Integration | **Sprint 1** (`16 Nov – 08 Dec`) |
+| **Keshan** | UI Design System (`AppShell`), Workplace Setup, Industry Templates, Executive Dashboard, UI Audits | **Sprint 2** (`09 Dec – 12 Dec`) |
+| **Dulanjana** | GitHub Governance, JWT Auth/RBAC, Leave & Unavailability Blocking, Background Solver Jobs, Audit Logs & PDF Reports | **Sprint 3** (`13 Dec – 16 Dec`) & Final Demo |
+| **Sasmitha** | Database ERD/Models, Alembic Migrations, Shift/Coverage APIs, Roster Persistence/Versioning, Peer Shift Swaps | — |
+| **Sujithkumar** | CI/CD Pipelines, QA Test Plans, Sri Lankan Labour-Law Rule Verification, Overtime/Poya Cost Engine, 150-Staff Stress Tests | — |
+| **Chamoth** | React/TS Scaffolding, Leave Request UI, Staff Self-Service & 360px Mobile Portal, Notifications, User Manuals | — |
+| **Dilisha** | UI Wireframes, Shift Coverage UI, Independent Roster Validator, Absent/Repair Modal UI, Diagnostics Drawer UI | — |
+
+## License & Academic Context
+
+Developed as a collaborative Software Engineering & AI Optimization project (`c-clarke-group-projects/ShiftCore`). Every team member maintains end-to-end architectural and code literacy across all modules.
+
+### 2. Commands to Save & Push `README.md` to Git
+
+Run these commands in your VS Code PowerShell terminal inside the `ShiftCore` root folder:
 
 ```powershell
-docker compose up --build -d
-docker compose exec api alembic upgrade head
-```
-
-Stop the services with `docker compose down`.
-
-The API exposes CRUD routes under `/api/shift-types` and
-`/api/coverage-requirements`. A coverage requirement sets the default headcount for
-one shift type; its skill minima are managed under
-`/api/coverage-requirements/{id}/skills`. Open `/docs` on the API host for the
-interactive endpoint reference.
-
-# ShiftCore — Constraint-Based Shift Scheduling & Roster Repair System
-
-ShiftCore is a full-stack workforce scheduling and roster optimization platform powered by **FastAPI**, **PostgreSQL**, **Google OR-Tools CP-SAT**, and **React + TypeScript**. It automates shift generation under strict Sri Lankan labour-law compliance rules, staff contracts, skill certifications, and leave constraints while providing explainable roster repair.
-
-## Architecture Overview
-- **Backend (`backend/`)**: FastAPI, SQLAlchemy 2.0 ORM, Alembic migrations, PostgreSQL 16, Google OR-Tools CP-SAT solver, JWT RBAC.
-- **Frontend (`frontend/`)**: React 18, TypeScript, Vite, Tailwind CSS, React Router, Axios.
-- **Documentation (`docs/`)**: ER specifications, CP-SAT hard-constraint formulations, UI design system, Sri Lankan labour-law rule packs, QA test plans, and sprint logs.
-
-## Quick Start (Local Development)
-
-### Backend Setup
-1. `cd backend`
-2. `python -m venv .venv` and `.\.venv\Scripts\Activate.ps1`
-3. `pip install -r requirements.txt`
-4. `uvicorn app.main:app --reload --port 8000`
-5. Interactive API docs: `http://localhost:8000/docs`
-
-### Frontend Setup
-1. `cd frontend`
-2. `npm install`
-3. `npm run dev`
-4. Web app runs at `http://localhost:5173`
-
-## Governance & Workflow
-See [CONTRIBUTING.md](CONTRIBUTING.md) for branching rules, conventional commit guidelines, and pull request requirements.
+# 1. Switch to develop and create a quick docs branch
+git checkout develop
+git pull origin develop
+git checkout -b docs/update-project-readme
