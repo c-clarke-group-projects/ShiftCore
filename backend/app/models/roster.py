@@ -1,5 +1,5 @@
 """SQLAlchemy models for roster persistence."""
-
+from app.models.shift_type import ShiftType
 from datetime import date, datetime, timezone
 
 from sqlalchemy import (

@@ -1,0 +1,263 @@
+.my-schedule {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  width: 100%;
+  color: var(--color-text-main);
+  animation: ocean-fade-in 0.35s ease;
+}
+
+.schedule-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 20px;
+}
+
+.schedule-eyebrow {
+  color: var(--color-accent);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+}
+
+.schedule-header h1 {
+  font-size: 28px;
+  font-weight: 700;
+  margin: 8px 0;
+}
+
+.schedule-header p,
+.schedule-section-heading p {
+  color: var(--color-text-muted);
+  font-size: 14px;
+  margin: 0;
+}
+
+.schedule-week-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.schedule-week-picker label,
+.schedule-field label {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.schedule-week-picker input,
+.schedule-field input,
+.schedule-field select,
+.schedule-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 11px 13px;
+  border: 1px solid var(--color-border);
+  border-radius: 9px;
+  background: var(--color-surface);
+  color: var(--color-text-main);
+  font: inherit;
+  font-size: 14px;
+}
+
+.schedule-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.schedule-stat {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+  box-shadow: var(--shadow-sm);
+}
+
+.schedule-stat span {
+  display: block;
+  color: var(--color-text-muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.schedule-stat strong {
+  display: block;
+  margin-top: 10px;
+  font-size: 29px;
+  font-weight: 700;
+}
+
+.schedule-section {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  padding: 22px;
+  box-shadow: var(--shadow-sm);
+}
+
+.schedule-section-heading {
+  margin-bottom: 20px;
+}
+
+.schedule-section-heading h2 {
+  font-size: 18px;
+  margin: 0 0 6px;
+  font-weight: 700;
+}
+
+.schedule-shift-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.schedule-shift-card {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-bg-subtle);
+}
+
+.schedule-shift-date {
+  min-width: 85px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.schedule-shift-details {
+  flex: 1;
+}
+
+.schedule-shift-details h3 {
+  margin: 0 0 5px;
+  font-size: 15px;
+}
+
+.schedule-shift-details p,
+.schedule-shift-details span {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.schedule-published {
+  padding: 6px 10px;
+  border-radius: 20px;
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.schedule-empty {
+  padding: 30px 15px;
+  text-align: center;
+  border: 1px dashed var(--color-border);
+  border-radius: 12px;
+  color: var(--color-text-muted);
+  font-size: 14px;
+}
+
+.schedule-empty h3 {
+  color: var(--color-text-main);
+  font-size: 16px;
+}
+
+.schedule-error {
+  padding: 14px;
+  border-radius: 9px;
+  background: var(--color-danger-bg);
+  color: var(--color-danger-text);
+  font-size: 14px;
+}
+
+.schedule-request-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.schedule-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.schedule-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.schedule-field textarea {
+  resize: vertical;
+}
+
+.schedule-field input:focus,
+.schedule-field select:focus,
+.schedule-field textarea:focus {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+
+.schedule-submit {
+  align-self: flex-start;
+  border: none;
+  border-radius: 9px;
+  padding: 12px 22px;
+  background: var(--color-primary);
+  color: white;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+
+.schedule-submit:hover {
+  background: var(--color-primary-hover);
+}
+
+.schedule-submit:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.schedule-message {
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: var(--color-success-bg);
+  color: var(--color-success-text);
+  font-size: 13px;
+}
+
+@media (max-width: 700px) {
+  .schedule-header {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .schedule-summary,
+  .schedule-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .schedule-section {
+    padding: 16px;
+  }
+
+  .schedule-shift-card {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .schedule-published {
+    margin-left: auto;
+  }
+}
