@@ -1,4 +1,4 @@
-﻿import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { NavLink, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
@@ -88,6 +88,7 @@ const NAV_ITEMS: NavItem[] = [
       </svg>
     ),
   },
+ feature/SC-304-employee-self-service
     {
     to: "/my-schedule",
     label: "My Schedule",
@@ -100,6 +101,7 @@ const NAV_ITEMS: NavItem[] = [
       </svg>
     ),
   },
+ develop
   {
     to: "/roster",
     label: "Roster Planner",

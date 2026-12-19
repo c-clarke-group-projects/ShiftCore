@@ -1,4 +1,7 @@
+feature/SC-304-employee-self-service
 
+
+ develop
 export type UserRole = "admin" | "supervisor" | "staff";
 
 export interface AuthUser {
@@ -10,12 +13,20 @@ export interface AuthUser {
 
 export interface StaffMember {
   id: number;
+feature/SC-304-employee-self-service
   full_name: string;
   email: string;
   role: UserRole;
   employee_code: string;
   role_title: string;
   is_active?: boolean;
+
+  employee_code: string;
+  full_name: string;
+  email: string;
+  role_title: string;
+  is_active: boolean;
+ develop
 }
 
 export interface ShiftType {
@@ -31,6 +42,7 @@ export interface CoverageRequirement {
   id: number;
   shift_type_id: number;
   required_staff: number;
+feature/SC-304-employee-self-service
   work_date?: string;
 }
 
@@ -64,3 +76,6 @@ export interface LeaveRequestResponse {
   reason: string;
   status: string;
 }
+
+}
+develop

@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { BrowserRouter, Link, Navigate, Route, Routes } from "react-router-dom";
 import AppShell from "./components/AppShell";
 import { AuthProvider } from "./context/AuthContext";
@@ -9,7 +9,10 @@ import RosterPage from "./pages/RosterPage";
 import ShiftCoveragePage from "./pages/ShiftCoveragePage";
 import StaffManagementPage from "./pages/StaffManagementPage";
 import WorkplaceSetupPage from "./pages/WorkplaceSetupPage";
+feature/SC-304-employee-self-service
 import MySchedulePage from "./pages/MySchedulePage";
+
+develop
 
 const API_BASE = "http://localhost:8000";
 
@@ -329,7 +332,10 @@ export default function App() {
           <Route path="/roster" element={<AppShell><RosterPage /></AppShell>} />
           <Route path="/analytics" element={<AppShell><AnalyticsPage /></AppShell>} />
           <Route path="*" element={<Navigate to="/" replace />} />
+ feature/SC-304-employee-self-service
           <Route path="/my-schedule"element={<AppShell><MySchedulePage /></AppShell>}/>
+
+ develop
         </Routes>
       </BrowserRouter>
     </AuthProvider>
