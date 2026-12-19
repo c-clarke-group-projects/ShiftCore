@@ -1,14 +1,3 @@
-feature/SC-114-roster-persistence
-from app.models.shift_type import CoverageRequirement, ShiftType, SkillRequirement
-from app.models.roster import Roster, RosterVersion, RosterAssignment
-
-__all__ = [
-    "CoverageRequirement",
-    "ShiftType",
-    "SkillRequirement",
-    "Roster",
-    "RosterVersion",
-    "RosterAssignment"
 from app.models.models import (
     Contract,
     CoverageRequirement,
@@ -46,4 +35,5 @@ __all__ = [
     "Staff",
     "StaffSkill",
     "User",
+    "UserRole",
 ]
